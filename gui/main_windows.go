@@ -6,6 +6,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/base64"
+	"encoding/json"
 	"log"
 	"os"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	"github.com/getlantern/systray"
 
 	"scrcpy-ez/gui/internal/app"
+	"scrcpy-ez/gui/internal/appearance"
 	"scrcpy-ez/gui/internal/bridge"
 	"scrcpy-ez/gui/internal/castsupervisor"
 	"scrcpy-ez/gui/internal/nativealpha"
@@ -114,6 +116,9 @@ var styleCSS string
 //go:embed web/app.js
 var appJS string
 
+//go:embed web/appearance.js
+var appearanceJS string
+
 //go:embed web/param_state.js
 var paramStateJS string
 
@@ -169,7 +174,7 @@ var githubMarkPNG []byte
 var giteeMarkSVG []byte
 
 const (
-	version = "v2.5.2"
+	version = "v2.5.3"
 )
 
 // appDir gui53 产品级修复：返回 exe 所在目录（发行包内 bat 与 GUI 同级解压）。
@@ -314,6 +319,11 @@ func main() {
 	})
 	notificationManager.SetOpenClickObserver(a.RecordNotificationOpenClick)
 	a.SetNotificationService(notificationManager)
+	a.SetBlackoutNoticePresenter(func(ev app.BlackoutNoticeEvent) {
+		ui.ShowBlackoutNoticePopup(ev, func(castHwnd uintptr) error {
+			return a.EnableSessionDisplayPowerBlackout(ev.Serial, castHwnd)
+		})
+	})
 	// 轮 B 多会话：工厂按 serial 创建独立 bat 实例；onLine/onExit 由 App 侧
 	// 绑定到对应会话（每个会话一个 bridge 读 goroutine 对，N≤5 无压力）。
 	a.SetRunnerFactory(func(serial string, onLine func(string), onExit func(int)) (app.Runner, error) {
@@ -325,8 +335,16 @@ func main() {
 
 	// v2.1.18：pinyin_pro（拼音库，全局 pinyinPro）+ app_search（搜索过滤模块）
 	// 在业务脚本前内联（app.js 依赖 SCEZAppSearch）。
-	pageTemplate := strings.NewReplacer("/*__GITHUB_ICON__*/", base64.StdEncoding.EncodeToString(githubMarkPNG), "/*__GITEE_ICON__*/", base64.StdEncoding.EncodeToString(giteeMarkSVG)).Replace(indexHTML)
-	html, err := ui.BuildIndex(pageTemplate, styleCSS, updateUIJS+"\n"+appLaunchUIJS+"\n"+pinyinProJS+"\n"+appSearchJS+"\n"+appLauncherJS+"\n"+appIconCacheJS+"\n"+appWinTextJS+"\n"+appWinBarJS+"\n"+scanIconJS+"\n"+sessionMapJS+"\n"+paramStateJS+"\n"+appsettingStateJS+"\n"+dragOrderJS+"\n"+pairUIJS+"\n"+notificationIconsJS+"\n"+appJS)
+	look, lookErr := appearance.Open(filepath.Join(filepath.Dir(settingsPath), "themes"))
+	if lookErr != nil {
+		log.Printf("[ui] 外观设置读取失败，使用经典外观: %v", lookErr)
+	}
+	lookJSON, err := json.Marshal(look.State())
+	if err != nil {
+		log.Fatalf("外观设置编码失败: %v", err)
+	}
+	pageTemplate := strings.NewReplacer("/*__GITHUB_ICON__*/", base64.StdEncoding.EncodeToString(githubMarkPNG), "/*__GITEE_ICON__*/", base64.StdEncoding.EncodeToString(giteeMarkSVG), "/*__APPEARANCE__*/", string(lookJSON)).Replace(indexHTML)
+	html, err := ui.BuildIndex(pageTemplate, styleCSS, updateUIJS+"\n"+appLaunchUIJS+"\n"+pinyinProJS+"\n"+appSearchJS+"\n"+appLauncherJS+"\n"+appIconCacheJS+"\n"+appWinTextJS+"\n"+appWinBarJS+"\n"+scanIconJS+"\n"+sessionMapJS+"\n"+paramStateJS+"\n"+appsettingStateJS+"\n"+dragOrderJS+"\n"+pairUIJS+"\n"+notificationIconsJS+"\n"+appearanceJS+"\n"+appJS)
 	if err != nil {
 		log.Fatalf("界面资源组装失败: %v", err)
 	}
@@ -373,10 +391,11 @@ func main() {
 	}()
 
 	// 主线程跑 WebView 主循环（阻塞至窗口关闭）
-	if err := ui.Run(a, html); err != nil {
+	if err := ui.Run(a, html, look); err != nil {
 		log.Printf("[main] 界面退出: %v", err)
 	}
 	// 走到这里说明窗口已被销毁（用户关窗=退出，或托盘退出/ExitApp 的 ui.Quit）：
 	// 先「假关」收掉托盘图标，再等后台并行清理完成、kill adb server、真正退出进程。
+	ui.CloseBlackoutPopups()
 	waitShutdownAndExit(a)
 }

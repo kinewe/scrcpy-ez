@@ -2,6 +2,7 @@ package com.genymobile.scrcpy.control;
 
 import com.genymobile.scrcpy.AndroidVersions;
 import com.genymobile.scrcpy.AsyncProcessor;
+import com.genymobile.scrcpy.BgNotification;
 import com.genymobile.scrcpy.CleanUp;
 import com.genymobile.scrcpy.FakeContext;
 import com.genymobile.scrcpy.Options;
@@ -45,6 +46,7 @@ import java.util.TimerTask;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -108,6 +110,8 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     private Thread keepAwakeWatchdog;
     private final KeepAwakeLease keepAwakeLease;
     private final KeepAwakeLease appPowerSaveLease;
+    private final KeepAwakeLease sessionHeartbeatLease;
+    private volatile BgNotification bgNotification;
     private final String appPowerSavePackage;
     private final ControlDiagnostics controlDiagnostics;
     private Timer controlDiagnosticsTimer;
@@ -139,7 +143,10 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     private final MotionEvent.PointerProperties[] pointerProperties = new MotionEvent.PointerProperties[PointersState.MAX_POINTERS];
     private final MotionEvent.PointerCoords[] pointerCoords = new MotionEvent.PointerCoords[PointersState.MAX_POINTERS];
 
-    private boolean keepDisplayPowerOff;
+    private volatile boolean keepDisplayPowerOff;
+    private final AtomicBoolean stopped = new AtomicBoolean();
+    private final AtomicBoolean displayPowerOffByUs = new AtomicBoolean();
+    private final AtomicReference<ScheduledFuture<?>> pendingDisplayPowerOff = new AtomicReference<>();
 
     // Used for resetting video encoding on RESET_VIDEO message or for sending camera controls
     private SurfaceCapture surfaceCapture;
@@ -163,6 +170,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             this.keepActive = false;
             this.keepAwakeLease = null;
             this.appPowerSaveLease = null;
+            this.sessionHeartbeatLease = null;
             return;
         }
 
@@ -182,6 +190,17 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
                 ? new KeepAwakeLease(() -> {
                     cleanUp.resumeAppPowerSave();
                     return cleanUp::suspendAppPowerSave;
+                }) : null;
+        // Share the same 30-second heartbeat lease to release main-display blackout
+        // (backlight-zero & display-power) and hide stale device notifications if
+        // the client silently disappears (PC sleep / Wi-Fi TCP half-open).
+        this.sessionHeartbeatLease = (options.getNewDisplay() != null || displayId == 0)
+                ? new KeepAwakeLease(() -> {
+                    BgNotification notif = bgNotification;
+                    if (notif != null) {
+                        notif.resume();
+                    }
+                    return this::onHeartbeatLeaseExpired;
                 }) : null;
         initPointers();
         sender = new DeviceMessageSender(controlChannel);
@@ -270,6 +289,33 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
 
     public void setSurfaceCapture(SurfaceCapture surfaceCapture) {
         this.surfaceCapture = surfaceCapture;
+    }
+
+    public void setBgNotification(BgNotification bgNotification) {
+        this.bgNotification = bgNotification;
+    }
+
+    private void onHeartbeatLeaseExpired() {
+        if (displayId == 0) {
+            if (cleanUp != null) {
+                cleanUp.restoreMainDisplayBacklight();
+            }
+            cancelPendingDisplayPowerOff();
+            keepDisplayPowerOff = false;
+            if (displayPowerOffByUs.compareAndSet(true, false)) {
+                Ln.i("Restoring display power after heartbeat timeout");
+                Device.setDisplayPower(0, true);
+                if (cleanUp != null) {
+                    cleanUp.setRestoreDisplayPower(false);
+                }
+            }
+        }
+        if (!stopped.get()) {
+            BgNotification notif = bgNotification;
+            if (notif != null) {
+                notif.suspend();
+            }
+        }
     }
 
     public DeviceMessageSender getDeviceMessageSender() {
@@ -364,6 +410,13 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
                             Ln.e("SCRCPY_EZ_APP_POWER_SAVE action=timeout-release-failed", e);
                         }
                     }
+                    if (sessionHeartbeatLease != null) {
+                        try {
+                            sessionHeartbeatLease.expire(now);
+                        } catch (Exception e) {
+                            Ln.e("Could not expire session heartbeat lease", e);
+                        }
+                    }
                 }
             } catch (InterruptedException e) {
                 // Normal session shutdown.
@@ -420,6 +473,13 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
                 Ln.e("Could not release screen wake lock", e);
             }
         }
+        if (sessionHeartbeatLease != null) {
+            try {
+                sessionHeartbeatLease.close();
+            } catch (Exception e) {
+                Ln.e("Could not close session heartbeat lease", e);
+            }
+        }
         if (keepAwakeWatchdog != null) {
             keepAwakeWatchdog.interrupt();
         }
@@ -437,7 +497,14 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
                 Ln.e("Could not initialize application power-save lease", e);
             }
         }
-        if (keepActive || appPowerSaveLease != null) {
+        if (sessionHeartbeatLease != null) {
+            try {
+                sessionHeartbeatLease.heartbeat(SystemClock.elapsedRealtime());
+            } catch (Exception e) {
+                Ln.e("Could not initialize session heartbeat lease", e);
+            }
+        }
+        if (keepActive || appPowerSaveLease != null || sessionHeartbeatLease != null) {
             startKeepAwakeWatchdog();
         }
 
@@ -468,12 +535,35 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             if (cameraPermissions != null) { cameraPermissions.close(); cameraPermissions = null; }
         }
         releaseKeepAwake();
+        restoreDisplayPowerOnExit();
         clipboardWorker.shutdownNow();
         if (thread != null) {
             thread.interrupt();
         }
         if (sender != null) {
             sender.stop();
+        }
+    }
+
+    private void cancelPendingDisplayPowerOff() {
+        ScheduledFuture<?> future = pendingDisplayPowerOff.getAndSet(null);
+        if (future != null) {
+            future.cancel(false);
+        }
+    }
+
+    /**
+     * Cancel any delayed display-off task and restore physical screen power if this session turned it off.
+     * CleanUp remains armed as an independent failsafe in case the server process is killed abruptly.
+     */
+    public void restoreDisplayPowerOnExit() {
+        stopped.set(true);
+        keepDisplayPowerOff = false;
+        cancelPendingDisplayPowerOff();
+        if (displayPowerOffByUs.compareAndSet(true, false)) {
+            int targetDisplayId = displayId != Device.DISPLAY_ID_NONE ? displayId : 0;
+            Ln.i("Restoring display power on exit");
+            Device.setDisplayPower(targetDisplayId, true);
         }
     }
 
@@ -522,6 +612,13 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
                         keepAwakeLease.heartbeat(SystemClock.elapsedRealtime());
                     } catch (Exception e) {
                         Ln.e("Screen keep-awake is unavailable; mirroring will continue", e);
+                    }
+                }
+                if (sessionHeartbeatLease != null) {
+                    try {
+                        sessionHeartbeatLease.heartbeat(SystemClock.elapsedRealtime());
+                    } catch (Exception e) {
+                        Ln.e("Could not renew session heartbeat lease", e);
                     }
                 }
                 return true; // Does not count as user interaction or feed ABR.
@@ -888,11 +985,26 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     /**
      * Schedule a call to set display power to off after a small delay.
      */
-    private static void scheduleDisplayPowerOff(int displayId) {
-        EXECUTOR.schedule(() -> {
+    private void scheduleDisplayPowerOff(int displayId) {
+        if (stopped.get() || !keepDisplayPowerOff) {
+            return;
+        }
+        ScheduledFuture<?> next = EXECUTOR.schedule(() -> {
+            if (stopped.get() || !keepDisplayPowerOff) {
+                return;
+            }
             Ln.i("Forcing display off");
-            Device.setDisplayPower(displayId, false);
+            if (Device.setDisplayPower(displayId, false)) {
+                displayPowerOffByUs.set(true);
+            }
         }, 200, TimeUnit.MILLISECONDS);
+        ScheduledFuture<?> prev = pendingDisplayPowerOff.getAndSet(next);
+        if (prev != null) {
+            prev.cancel(false);
+        }
+        if (stopped.get() || !keepDisplayPowerOff) {
+            cancelPendingDisplayPowerOff();
+        }
     }
 
     private boolean pressBackOrTurnScreenOn(int action) {
@@ -1166,20 +1278,33 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     }
 
     private void setDisplayPower(boolean on) {
+        cancelPendingDisplayPowerOff();
+        if (!on && stopped.get()) {
+            return;
+        }
         if (displayId == 0 && cleanUp != null) {
             cleanUp.restoreMainDisplayBacklight();
         }
         // Change the power of the main display when mirroring a virtual display
         int targetDisplayId = displayId != Device.DISPLAY_ID_NONE ? displayId : 0;
+        if (!on && cleanUp != null) {
+            // Arm crash/disconnect cleanup before turning display power off so an abrupt kill still restores it.
+            cleanUp.setRestoreDisplayPower(true);
+        }
         boolean setDisplayPowerOk = Device.setDisplayPower(targetDisplayId, on);
         if (setDisplayPowerOk) {
             // Do not keep display power off for virtual displays: MOD+p must wake up the physical device
-            keepDisplayPowerOff = displayId != Device.DISPLAY_ID_NONE && !on;
+            keepDisplayPowerOff = displayId != Device.DISPLAY_ID_NONE && !on && !stopped.get();
+            displayPowerOffByUs.set(!on);
             Ln.i("Device display turned " + (on ? "on" : "off"));
-            if (cleanUp != null) {
-                boolean mustRestoreOnExit = !on;
-                cleanUp.setRestoreDisplayPower(mustRestoreOnExit);
+            if (on && cleanUp != null) {
+                cleanUp.setRestoreDisplayPower(false);
             }
+            if (!on && stopped.get()) {
+                restoreDisplayPowerOnExit();
+            }
+        } else if (!on && cleanUp != null && !displayPowerOffByUs.get()) {
+            cleanUp.setRestoreDisplayPower(false);
         }
     }
 

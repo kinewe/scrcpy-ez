@@ -281,6 +281,9 @@ func deviceEqual(a, b Device) bool {
 		a.Wireless == b.Wireless &&
 		a.WirelessRes == b.WirelessRes &&
 		a.Battery == b.Battery &&
+		a.Charging == b.Charging &&
+		a.ChargingWatts == b.ChargingWatts &&
+		a.ChargingPaused == b.ChargingPaused &&
 		a.Res == b.Res &&
 		a.FPS == b.FPS &&
 		a.Tls == b.Tls &&

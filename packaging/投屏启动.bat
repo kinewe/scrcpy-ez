@@ -1,6 +1,8 @@
 @echo off
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
+rem ----- RC.21: key colour is auto-selected by the client from --start-app (WeCom=green, WeChat=blue);
+rem ----- do not inject SCEZ_PERSPECTIVE_KEY_COLOR here, virtual-display/resolution/DPI/flex stay GUI-configured.
 rem Parent: one event supervisor owns this casting session.
 if not "%SCEZ_EVENT_CHILD%"=="1" (
     if not defined SCEZ_EVENT_HELPER set "SCEZ_EVENT_HELPER=%~dp0scrcpy-ez.exe"
@@ -51,10 +53,10 @@ goto :do_cast
 :detect_keyboard
 set "KEYBOARD=uhid"
 set "LEGACY_DEVICE="
-set "SDK_VER="
+set "SDK_VER=!SCEZ_EVENT_SDK!"
 set "SDK_IS_NUM="
 rem 命令必须把 !ADB! 用引号包住：路径含空格，未加引号时 FOR /F 只会执行到第一个空格
-for /f "tokens=1" %%v in ('"!ADB!" -s !PICK! shell getprop ro.build.version.sdk 2^>nul') do if not defined SDK_VER set "SDK_VER=%%v"
+if not defined SDK_VER for /f "tokens=1" %%v in ('"!ADB!" -s !PICK! shell getprop ro.build.version.sdk 2^>nul') do if not defined SDK_VER set "SDK_VER=%%v"
 rem 只信任纯数字版本号：getprop 失败/异常输出时保持默认 uhid，高版本零污染
 if defined SDK_VER for /f "delims=0123456789" %%d in ("!SDK_VER!") do if not "%%d"=="" set "SDK_IS_NUM=1"
 if not defined SDK_IS_NUM if defined SDK_VER (
@@ -71,6 +73,10 @@ rem   空/失败回退 厂商+型号；再失败 DEV_LABEL 保持序列号。
 rem   同一设备只查询一次（serial 缓存），投屏循环/重连不重复 getprop
 rem ============================================
 :detect_market_name
+if defined SCEZ_EVENT_KIND if defined SCEZ_MARKET (
+    set "DEV_LABEL=!SCEZ_MARKET!（!PICK!）"
+    exit /b 0
+)
 if defined MARKET_SERIAL if "!MARKET_SERIAL!"=="!PICK!" exit /b 0
 set "MARKET_SERIAL=!PICK!"
 set "MARKET_NAME="
@@ -221,29 +227,44 @@ if "!VD_ON!"=="1" (
     set "VD_BIT="
     set "VD_FLEX="
     set "VD_AUTO_DPI="
+    set "VD_FOLLOW_MAIN_ORIENTATION="
     set "VD_MATCH_PHONE="
     set "VD_MAX_SIZE="
     set "VD_AUDIO="
+    set "VD_WIN_X="
+    set "VD_WIN_Y="
     if "!VD_WIRE!"=="0" (
         set "VD_SIZE=!SCEZ_VD_SIZE_USB!"
         set "VD_DPI=!SCEZ_VD_DPI_USB!"
         set "VD_FPS=!SCEZ_VD_FPS_USB!"
         set "VD_BIT=!SCEZ_VD_BIT_USB!"
         set "VD_FLEX=!SCEZ_VD_FLEX_USB!"
+        set "VD_PERSPECTIVE=!SCEZ_PERSPECTIVE_CAMERA_USB!"
+        set "VD_PERSPECTIVE_INPUT_FPS=!SCEZ_PERSPECTIVE_INPUT_FPS_USB!"
+        set "VD_PERSPECTIVE_COLOR_KEY=!SCEZ_PERSPECTIVE_COLOR_KEY_USB!"
         set "VD_AUTO_DPI=!SCEZ_VD_AUTO_DPI_USB!"
+        set "VD_FOLLOW_MAIN_ORIENTATION=!SCEZ_VD_FOLLOW_MAIN_ORIENTATION_USB!"
         set "VD_MATCH_PHONE=!SCEZ_VD_MATCH_PHONE_USB!"
         set "VD_MAX_SIZE=!SCEZ_VD_MAX_SIZE_USB!"
         set "VD_AUDIO=!SCEZ_VD_AUDIO_USB!"
+        set "VD_WIN_X=!SCEZ_VD_WIN_X_USB!"
+        set "VD_WIN_Y=!SCEZ_VD_WIN_Y_USB!"
     ) else (
         set "VD_SIZE=!SCEZ_VD_SIZE_WIFI!"
         set "VD_DPI=!SCEZ_VD_DPI_WIFI!"
         set "VD_FPS=!SCEZ_VD_FPS_WIFI!"
         set "VD_BIT=!SCEZ_VD_BIT_WIFI!"
         set "VD_FLEX=!SCEZ_VD_FLEX_WIFI!"
+        set "VD_PERSPECTIVE=!SCEZ_PERSPECTIVE_CAMERA_WIFI!"
+        set "VD_PERSPECTIVE_INPUT_FPS=!SCEZ_PERSPECTIVE_INPUT_FPS_WIFI!"
+        set "VD_PERSPECTIVE_COLOR_KEY=!SCEZ_PERSPECTIVE_COLOR_KEY_WIFI!"
         set "VD_AUTO_DPI=!SCEZ_VD_AUTO_DPI_WIFI!"
+        set "VD_FOLLOW_MAIN_ORIENTATION=!SCEZ_VD_FOLLOW_MAIN_ORIENTATION_WIFI!"
         set "VD_MATCH_PHONE=!SCEZ_VD_MATCH_PHONE_WIFI!"
         set "VD_MAX_SIZE=!SCEZ_VD_MAX_SIZE_WIFI!"
         set "VD_AUDIO=!SCEZ_VD_AUDIO_WIFI!"
+        set "VD_WIN_X=!SCEZ_VD_WIN_X_WIFI!"
+        set "VD_WIN_Y=!SCEZ_VD_WIN_Y_WIFI!"
     )
     rem 回退：对应形态无新变量时用旧单套变量（旧 GUI 组合）
     if not defined VD_SIZE if defined SCEZ_VD_SIZE set "VD_SIZE=!SCEZ_VD_SIZE!"
@@ -254,10 +275,22 @@ if "!VD_ON!"=="1" (
     if not defined VD_AUTO_DPI if defined SCEZ_VD_AUTO_DPI set "VD_AUTO_DPI=!SCEZ_VD_AUTO_DPI!"
     if not defined VD_AUTO_DPI set "VD_AUTO_DPI=0"
     set "SCEZ_VD_AUTO_DPI=!VD_AUTO_DPI!"
+    if defined VD_FOLLOW_MAIN_ORIENTATION set "SCEZ_VD_FOLLOW_MAIN_ORIENTATION=!VD_FOLLOW_MAIN_ORIENTATION!"
     if not defined VD_MATCH_PHONE if defined SCEZ_VD_MATCH_PHONE set "VD_MATCH_PHONE=!SCEZ_VD_MATCH_PHONE!"
     if not defined VD_MAX_SIZE if defined SCEZ_VD_MAX_SIZE set "VD_MAX_SIZE=!SCEZ_VD_MAX_SIZE!"
     if not defined VD_MAX_SIZE set "VD_MAX_SIZE=0"
     if not defined VD_AUDIO if defined SCEZ_VD_AUDIO set "VD_AUDIO=!SCEZ_VD_AUDIO!"
+    if "!VD_WIRE!"=="0" (
+        if not defined SCEZ_VD_SIZE_USB (
+            if not defined VD_WIN_X if defined SCEZ_VD_WIN_X set "VD_WIN_X=!SCEZ_VD_WIN_X!"
+            if not defined VD_WIN_Y if defined SCEZ_VD_WIN_Y set "VD_WIN_Y=!SCEZ_VD_WIN_Y!"
+        )
+    ) else (
+        if not defined SCEZ_VD_SIZE_WIFI (
+            if not defined VD_WIN_X if defined SCEZ_VD_WIN_X set "VD_WIN_X=!SCEZ_VD_WIN_X!"
+            if not defined VD_WIN_Y if defined SCEZ_VD_WIN_Y set "VD_WIN_Y=!SCEZ_VD_WIN_Y!"
+        )
+    )
     if defined VD_SIZE (
         if not defined VD_BIT set "VD_BIT=8"
         if not defined VD_FPS set "VD_FPS=60"
@@ -280,12 +313,17 @@ if "!VD_ON!"=="1" (
         )
         if defined VD_MAX_SIZE if !VD_MAX_SIZE! GTR 0 set "CAST_ARGS=!CAST_ARGS! --max-size !VD_MAX_SIZE!"
         if defined SCEZ_VD_IME set "VD_ARGS=!VD_ARGS! --display-ime-policy=!SCEZ_VD_IME!"
+        if defined VD_WIN_X if defined VD_WIN_Y set "VD_ARGS=!VD_ARGS! --window-x=!VD_WIN_X! --window-y=!VD_WIN_Y!"
+        if not defined VD_PERSPECTIVE set "VD_PERSPECTIVE=%SCEZ_PERSPECTIVE_CAMERA%"
+        if not defined VD_PERSPECTIVE_INPUT_FPS set "VD_PERSPECTIVE_INPUT_FPS=%SCEZ_PERSPECTIVE_INPUT_FPS%"
+        if defined VD_PERSPECTIVE_COLOR_KEY set "SCEZ_PERSPECTIVE_COLOR_KEY=!VD_PERSPECTIVE_COLOR_KEY!"
+        if not "!VD_PERSPECTIVE_INPUT_FPS!"=="0.5" if not "!VD_PERSPECTIVE_INPUT_FPS!"=="1" if not "!VD_PERSPECTIVE_INPUT_FPS!"=="6" if not "!VD_PERSPECTIVE_INPUT_FPS!"=="10" set "VD_PERSPECTIVE_INPUT_FPS=6"
+        if "!VD_PERSPECTIVE!"=="1" set "VD_ARGS=!VD_ARGS! --perspective-camera --perspective-input-fps=!VD_PERSPECTIVE_INPUT_FPS!"
         if "%SCEZ_VD_NO_DECOR%"=="1" set "VD_ARGS=!VD_ARGS! --no-vd-system-decorations"
         if "%SCEZ_VD_KEEP_CONTENT%"=="1" set "VD_ARGS=!VD_ARGS! --no-vd-destroy-content"
         if "!VD_AUDIO!"=="phone" set "VD_ARGS=!VD_ARGS! --no-audio"
         if "!VD_AUDIO!"=="both" set "VD_ARGS=!VD_ARGS! --audio-dup"
         if defined SCEZ_START_APP set "VD_ARGS=!VD_ARGS! --start-app=!SCEZ_START_APP!"
-        if defined SCEZ_WIN_TITLE set "VD_ARGS=!VD_ARGS! --window-title=!SCEZ_WIN_TITLE!"
         rem ABR 锁定（GUI 窗口设置「锁定」）：锁定维度不被自适应调整
         if "!VD_WIRE!"=="0" (
             if defined SCEZ_VD_LOCK_FPS_USB set "VD_ARGS=!VD_ARGS! --abr-lock-fps"
@@ -324,8 +362,13 @@ if "!SCEZ_VIDEO_BUFFER!"=="auto:1" set "VIDEO_BUFFER=auto:1"
 if "!SCEZ_VIDEO_BUFFER!"=="auto:2" set "VIDEO_BUFFER=auto:2"
 set "CAST_ARGS=!CAST_ARGS! --video-buffer=!VIDEO_BUFFER!"
 if "!SCEZ_REUSE_APP_TASK!"=="1" if "!SCEZ_START_APP:~0,1!"=="+" set "SCEZ_START_APP=!SCEZ_START_APP:~1!"
-"%~dp0scrcpy.exe" --serial !PICK! !CAST_ARGS! !VD_ARGS! !CLIP_START_PUSH! %*
+rem SCEZ_WIN_TITLE is one quoted Windows argument; never CALL or re-expand it.
+set "WINDOW_TITLE_ARGS="
+if defined SCEZ_WIN_TITLE set "WINDOW_TITLE_ARGS=--window-title=!SCEZ_WIN_TITLE!"
+"%~dp0scrcpy.exe" --serial !PICK! !CAST_ARGS! !VD_ARGS! !WINDOW_TITLE_ARGS! !CLIP_START_PUSH! %*
 set "CAST_RC=!ERRORLEVEL!"
 chcp !OLD_CP! >nul 2>&1
 
 exit /b !CAST_RC!
+
+

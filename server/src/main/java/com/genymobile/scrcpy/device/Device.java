@@ -5,6 +5,8 @@ import com.genymobile.scrcpy.FakeContext;
 import com.genymobile.scrcpy.display.DisplayInfo;
 import com.genymobile.scrcpy.model.DeviceApp;
 import com.genymobile.scrcpy.util.Ln;
+import com.genymobile.scrcpy.util.Settings;
+import com.genymobile.scrcpy.util.SettingsException;
 import com.genymobile.scrcpy.wrappers.ClipboardManager;
 import com.genymobile.scrcpy.wrappers.ClipboardManager.ClipboardImage;
 import com.genymobile.scrcpy.wrappers.DisplayControl;
@@ -166,6 +168,7 @@ public final class Device {
         }
 
         int mode = on ? POWER_MODE_NORMAL : POWER_MODE_OFF;
+        boolean ok;
         if (applyToMultiPhysicalDisplays) {
             // On Android 14, these internal methods have been moved to DisplayControl
             boolean useDisplayControl =
@@ -184,16 +187,66 @@ public final class Device {
                         physicalDisplayId) : SurfaceControl.getPhysicalDisplayToken(physicalDisplayId);
                 allOk &= SurfaceControl.setDisplayPowerMode(binder, mode);
             }
-            return allOk;
+            ok = allOk;
+        } else {
+            // Older Android versions, only 1 display
+            IBinder d = SurfaceControl.getBuiltInDisplay();
+            if (d == null) {
+                Ln.e("Could not get built-in display");
+                return false;
+            }
+            ok = SurfaceControl.setDisplayPowerMode(d, mode);
         }
 
-        // Older Android versions, only 1 display
-        IBinder d = SurfaceControl.getBuiltInDisplay();
-        if (d == null) {
-            Ln.e("Could not get built-in display");
-            return false;
+        if (ok && on && displayId == 0 && isScreenOn(0)) {
+            reapplyBacklightAfterPowerOn();
         }
-        return SurfaceControl.setDisplayPowerMode(d, mode);
+        return ok;
+    }
+
+    /**
+     * Some LCD/vendor drivers (e.g. Huawei Kirin hisifb on EMUI 8) zero hardware backlight PWM
+     * when SurfaceControl enters POWER_MODE_OFF and do not restore it on POWER_MODE_NORMAL until
+     * DisplayPowerController re-writes brightness to LightsService.
+     */
+    private static void reapplyBacklightAfterPowerOn() {
+        if (Build.VERSION.SDK_INT >= AndroidVersions.API_29_ANDROID_10) {
+            try {
+                com.genymobile.scrcpy.wrappers.DisplayManager dm = ServiceManager.getDisplayManager();
+                float cur = dm.getAdjustedBrightness(0);
+                if (cur >= 0f && cur <= 1f) {
+                    float nudged = cur < 0.99f ? cur + 0.01f : cur - 0.01f;
+                    try {
+                        dm.setTemporaryBrightness(0, nudged);
+                        SystemClock.sleep(50);
+                    } finally {
+                        dm.setTemporaryBrightness(0, Float.NaN);
+                    }
+                    return;
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                Ln.d("Temporary brightness kick unavailable, falling back to system setting: " + e);
+            }
+        }
+        try {
+            String raw = Settings.getValue(Settings.TABLE_SYSTEM, "screen_brightness");
+            if (raw == null || raw.isEmpty()) {
+                return;
+            }
+            int cur = Integer.parseInt(raw.trim());
+            if (cur <= 0 || cur > 255) {
+                return;
+            }
+            int nudged = cur < 255 ? cur + 1 : cur - 1;
+            try {
+                Settings.putValue(Settings.TABLE_SYSTEM, "screen_brightness", String.valueOf(nudged));
+                SystemClock.sleep(80);
+            } finally {
+                Settings.putValue(Settings.TABLE_SYSTEM, "screen_brightness", String.valueOf(cur));
+            }
+        } catch (SettingsException | RuntimeException e) {
+            Ln.d("Could not reapply backlight after display power on: " + e);
+        }
     }
 
     public static boolean powerOffScreen(int displayId) {

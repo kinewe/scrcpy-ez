@@ -371,6 +371,7 @@ if get_option('buildtype') == 'debug'
             'src/util/term.c',
         ]],
         ['test_resize_preview', ['tests/test_resize_preview.c']],
+        ['test_window_geometry', ['tests/test_window_geometry.c']],
         ['test_calibration_mask', ['tests/test_calibration_mask.c']],
         ['test_perspective_color', ['tests/test_perspective_color.c']],
         ['test_photo_calibration', ['tests/test_photo_calibration.c']],

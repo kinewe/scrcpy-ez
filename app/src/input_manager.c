@@ -153,6 +153,7 @@ sc_input_manager_init(struct sc_input_manager *im,
     im->camera = params->camera;
     im->main_display = params->main_display;
     im->auto_blackout_pending = params->auto_blackout;
+    im->auto_blackout_display_power = params->auto_blackout_display_power;
     im->screen_off = false;
     im->ctrl_power_pressed = false;
 
@@ -1081,10 +1082,25 @@ sc_input_manager_turn_screen_on(struct sc_input_manager *im) {
 void
 sc_input_manager_request_auto_blackout(struct sc_input_manager *im) {
     assert(im->auto_blackout_pending && im->controller && im->main_display);
+    if (im->auto_blackout_display_power) {
+        set_display_power(im, false);
+        return;
+    }
     struct sc_control_msg msg = {.type = SC_CONTROL_MSG_TYPE_AUTO_BLACKOUT};
     if (sc_controller_push_msg(im->controller, &msg)) {
         im->auto_blackout_pending = false;
     }
+}
+
+bool
+sc_input_manager_use_display_power_blackout(struct sc_input_manager *im) {
+    if (!im || !im->controller || !im->main_display || im->camera) {
+        return false;
+    }
+    im->auto_blackout_pending = false;
+    im->auto_blackout_display_power = true;
+    set_display_power(im, false);
+    return true;
 }
 
 static void
@@ -1348,7 +1364,7 @@ sc_input_manager_process_key(struct sc_input_manager *im,
             && sdl_keycode == SDLK_H) {
         if (control && !im->camera && !disconnected && !paused) {
             im->auto_blackout_pending = false;
-            if (im->main_display && !im->screen_off) {
+            if (im->main_display && !im->screen_off && !im->auto_blackout_display_power) {
                 struct sc_control_msg msg = {
                     .type = SC_CONTROL_MSG_TYPE_TOGGLE_DISPLAY_BACKLIGHT,
                 };

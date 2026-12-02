@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"scrcpy-ez/gui/internal/app"
+	"scrcpy-ez/gui/internal/appearance"
 	"scrcpy-ez/gui/internal/bridge"
 	"scrcpy-ez/gui/internal/updater"
 )
@@ -171,7 +172,7 @@ func Quit() {
 
 // Run 创建 WebView 主窗口并阻塞运行主循环（必须由主 goroutine 调用）。
 // 窗口关闭后返回；退出前会调用 app.Close 释放资源。
-func Run(a *app.App, html string) error {
+func Run(a *app.App, html string, look *appearance.Store) error {
 	w := webview.New(false)
 	defer w.Destroy()
 	startup := currentLoginStartup()
@@ -194,6 +195,12 @@ func Run(a *app.App, html string) error {
 	}{
 		// 读轮询接口（GetState 700ms / RefreshNow 手动刷新）不记日志：高频刷屏无来源价值。
 		{"GetState", func() (interface{}, error) { return a.Snapshot(), nil }},
+		{"SaveAppearance", look.Save},
+		{"GetAppearanceImage", look.Image},
+		{"SetAppearanceFrame", func(dark bool) {
+			appearanceDark.Store(dark)
+			w.Dispatch(func() { setAppearanceFrame(uintptr(w.Window()), dark) })
+		}},
 		{"RefreshNow", func() (interface{}, error) { a.RefreshNow(); return a.Snapshot(), nil }},
 		{"ForceDiscover", func() (interface{}, error) { a.ForceDiscover(); return a.Snapshot(), nil }},
 		// 全部变更类入口加 [js] 来源日志（StartCast 全链路来源追踪：90 秒自动重投
@@ -380,6 +387,10 @@ func Run(a *app.App, html string) error {
 		}},
 		{"SetKeepDeviceAwake", func(enabled bool) error { return a.SetKeepDeviceAwake(enabled) }},
 		{"SetAutoBlackoutMainCast", func(enabled bool) error { return a.SetAutoBlackoutMainCast(enabled) }},
+		{"SetAutoBlackoutMode", func(mode string) error { return a.SetAutoBlackoutMode(mode) }},
+		{"EnableSessionDisplayPowerBlackout", func(serial string) error {
+			return a.EnableSessionDisplayPowerBlackout(serial, 0)
+		}},
 		{"SetForcePerspectiveColorKey", func(enabled bool) error { return a.SetForcePerspectiveColorKey(enabled) }},
 		{"SetVideoSmoothing", func(enabled bool) error { return a.SetVideoSmoothing(enabled) }},
 		{"SetVideoSmoothingFrames", func(frames int) error { return a.SetVideoSmoothingFrames(frames) }},
@@ -442,6 +453,24 @@ func Run(a *app.App, html string) error {
 	w.SetHtml(html)
 	w.Run()
 	return nil
+}
+
+func setAppearanceFrame(hwnd uintptr, dark bool) {
+	if hwnd == 0 {
+		return
+	}
+	set := windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute")
+	if set.Find() != nil {
+		return
+	}
+	var immersive uint32
+	caption, text := uint32(0xffffffff), uint32(0xffffffff)
+	if dark {
+		immersive, caption, text = 1, 0x00181a15, 0x00ecf0e9
+	}
+	set.Call(hwnd, 20, uintptr(unsafe.Pointer(&immersive)), 4)
+	set.Call(hwnd, 35, uintptr(unsafe.Pointer(&caption)), 4)
+	set.Call(hwnd, 36, uintptr(unsafe.Pointer(&text)), 4)
 }
 
 // --- 主窗口 HWND 注册表（供 systray"显示主窗口"使用） ---

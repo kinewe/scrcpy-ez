@@ -148,6 +148,12 @@ public final class Server {
                         : Device.getDeviceName() + " · 点按可停止";
                 bgNotification = BgNotification.start(scid, "scrcpy-ez 正在投屏", notifText,
                         () -> activeController.getDeviceMessageSender().send(DeviceMessage.createStopMirroring()));
+                if (bgNotification != null) {
+                    controller.setBgNotification(bgNotification);
+                    if (cleanUp != null) {
+                        cleanUp.setCancelBgNotificationOnExit(true);
+                    }
+                }
             }
 
             if (audio) {
@@ -206,10 +212,14 @@ public final class Server {
         } finally {
             // Release before notification/processor cleanup, which can fail or block.
             if (controller != null) {
+                controller.restoreDisplayPowerOnExit();
                 controller.releaseKeepAwake();
             }
             if (bgNotification != null) {
                 bgNotification.stop();
+                if (cleanUp != null) {
+                    cleanUp.setCancelBgNotificationOnExit(false);
+                }
             }
             if (cleanUp != null && perspective == null) {
                 cleanUp.interrupt();

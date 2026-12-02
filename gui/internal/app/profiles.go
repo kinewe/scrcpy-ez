@@ -75,6 +75,10 @@ type AppWinModeParams struct {
 	// 继承设备档案「应用级优先，空则设备级」）；非空=固化本应用选择。
 	VCodec string `json:"vcodec,omitempty"`
 	ACodec string `json:"acodec,omitempty"`
+	// 窗口屏幕位置（独立按设备/应用/有线无线记忆；WindowPosSet=true 区分 (0,0) 与未设置）。
+	WindowX      int  `json:"windowX,omitempty"`
+	WindowY      int  `json:"windowY,omitempty"`
+	WindowPosSet bool `json:"windowPosSet,omitempty"`
 }
 
 // Old profiles did not store a false perspective field. Missing values now
@@ -1218,8 +1222,12 @@ func (s *ProfileStore) updateAppParams(key, pkg string, update func(AppWinParams
 	if !ok {
 		return errors.New("未找到设备档案: " + key)
 	}
-	p := update(e.AppParams[pkg])
+	prev, existed := e.AppParams[pkg]
+	p := update(prev)
 	if p.Usb.Empty() && p.Wifi.Empty() && p.WheelSwipeSettings == (WheelSwipeSettings{}) {
+		if !existed {
+			return nil
+		}
 		if e.AppParams != nil {
 			delete(e.AppParams, pkg)
 			if len(e.AppParams) == 0 {
@@ -1227,6 +1235,9 @@ func (s *ProfileStore) updateAppParams(key, pkg string, update func(AppWinParams
 			}
 		}
 		return s.persistLocked()
+	}
+	if existed && p == prev {
+		return nil
 	}
 	if e.AppParams == nil {
 		e.AppParams = map[string]AppWinParams{}

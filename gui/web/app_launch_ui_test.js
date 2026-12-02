@@ -58,8 +58,22 @@ function fixture(resolve) {
   assert.strictEqual(ordinary.events.filter(e => e === 'reveal').length, 1, 'foreground conflict for any app uses the same dialog');
   await ordinary.ui.choose(false);
   assert.deepStrictEqual(ordinary.calls, [['A', 'app.other', 1, false]]);
+  const blackout = fixture();
+  const huaweiNotice = {serial: '192.0.2.10:5555', pkg: 'main-blackout-notice', deviceName: 'DeviceA', reason: 'unsupported_panel', notificationWindow: false, launchFailureID: 1, phase: 'main-blackout-notice'};
+  const redmiNotice = {serial: '192.0.2.20:5555', pkg: 'main-blackout-notice', deviceName: 'DeviceB', reason: 'keyguard_locked', notificationWindow: false, launchFailureID: 2, phase: 'main-blackout-notice'};
+  blackout.ui.sync([huaweiNotice, redmiNotice]);
+  assert.strictEqual(blackout.events.filter(e => e === 'reveal').length, 1, 'main-blackout-notice must pass eligible() and reveal immediately');
+  blackout.ui.sync([huaweiNotice, redmiNotice]);
+  assert.strictEqual(blackout.events.filter(e => e === 'reveal').length, 1, 'polling the same main-blackout-notice must not duplicate reveal');
+  await blackout.ui.choose(false);
+  assert.deepStrictEqual(blackout.calls[0], ['192.0.2.10:5555', 'main-blackout-notice', 1, false], 'dismissing first device blackout notice resolves its serial key');
+  assert.strictEqual(blackout.events.filter(e => e === 'reveal').length, 2, 'second device blackout notice must advance immediately without key collision');
+  await blackout.ui.choose(false);
+  assert.deepStrictEqual(blackout.calls[1], ['192.0.2.20:5555', 'main-blackout-notice', 2, false], 'second device notice resolves its own serial key');
+
   const app = fs.readFileSync(__dirname + '/app.js', 'utf8');
   assert(!app.includes('appendAppRestartButton'), 'cards no longer contain a restart button');
   assert(app.includes('appLaunchDialog.sync(st.appWins || [])'), 'live snapshots feed the dialog');
+  assert(app.includes("pkg: 'main-blackout-notice'"), 'main blackout notice passes stable serial+pkg key to SCEZAppLaunchUI');
   console.log('launch dialog deduplication, cancellation, explicit restart, queueing and stale state checks passed');
 })().catch(error => {console.error(error); process.exit(1);});

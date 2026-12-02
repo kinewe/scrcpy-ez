@@ -89,6 +89,8 @@ func (m *Manager) peekDevice(ctx context.Context, d *Device) {
 	}
 	d.Model, d.Marketname, d.Manufacturer = c.model, c.marketname, c.manufacturer
 	d.Battery, d.Res, d.FPS = c.battery, SortWideFirst(c.res), c.fps
+	d.Charging, d.ChargingWatts = c.charging, c.chargingWatts
+	d.ChargingPaused = !c.chargingPausedAt.IsZero()
 	d.WeChatScan = c.weChatScan
 	d.WirelessRes = ScaleForWireless(c.res)
 }

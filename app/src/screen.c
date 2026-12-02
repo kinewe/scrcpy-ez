@@ -5,11 +5,11 @@
 #include "frame_trace.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_timer.h>
 #ifdef _WIN32
-#include <stdio.h>
 #include <stdlib.h>
 #include <windows.h>
 #include <imm.h>
@@ -31,6 +31,7 @@
 #ifdef _WIN32
 static WNDPROC screen_original_wndproc;
 static UINT screen_wheel_swipe_message;
+static UINT screen_display_power_blackout_message;
 
 static LRESULT CALLBACK
 screen_window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -40,6 +41,10 @@ screen_window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                       && sc_input_manager_set_wheel_swipe(&screen->im,
                                                          (intptr_t) wparam,
                                                          lparam != 0);
+    }
+    if (msg && msg == screen_display_power_blackout_message) {
+        struct sc_screen *screen = GetPropW(hwnd, L"scrcpy-ez.Screen");
+        return screen && sc_input_manager_use_display_power_blackout(&screen->im);
     }
     if (msg == WM_NCDESTROY) {
         RemovePropW(hwnd, L"scrcpy-ez.Screen");
@@ -83,6 +88,7 @@ install_close_hide(struct sc_screen *screen) {
     if (previous) {
         screen_original_wndproc = previous;
         screen_wheel_swipe_message = RegisterWindowMessageW(L"scrcpy-ez.WheelSwipe");
+        screen_display_power_blackout_message = RegisterWindowMessageW(L"scrcpy-ez.DisplayPowerBlackout");
         SetPropW(hwnd, L"scrcpy-ez.Screen", screen);
     }
 }
@@ -546,6 +552,83 @@ end:;
 #define SC_LAMP_ANIM_TICK_EVENT (SDL_EVENT_USER + 0x100)
 #define SC_FPS_SAMPLE_EVENT (SDL_EVENT_USER + 0x101)
 #define SC_CALIBRATION_TICK_EVENT (SDL_EVENT_USER + 0x102)
+#define SC_MOVE_COMMIT_EVENT (SDL_EVENT_USER + 0x103)
+
+static Uint32 SDLCALL
+sc_screen_move_commit_timer_cb(void *userdata, SDL_TimerID timer_id,
+                               Uint32 interval) {
+    (void) userdata;
+    (void) timer_id;
+    (void) interval;
+    sc_push_event(SC_MOVE_COMMIT_EVENT);
+    return 0; // one-shot
+}
+
+static void
+sc_screen_arm_move_commit_timer(struct sc_screen *screen, Uint32 delay_ms) {
+    if (screen->move_commit_timer) {
+        SDL_RemoveTimer(screen->move_commit_timer);
+        screen->move_commit_timer = 0;
+    }
+    if (!delay_ms) {
+        delay_ms = 1;
+    }
+    screen->move_commit_timer =
+        SDL_AddTimer(delay_ms, sc_screen_move_commit_timer_cb, NULL);
+}
+
+static void
+sc_screen_emit_window_resized(struct sc_size size, struct sc_point pos) {
+    fprintf(stdout,
+            "SCRCPY_EZ_WINDOW_RESIZED w=%" PRIu16 " h=%" PRIu16
+            " x=%" PRId32 " y=%" PRId32 "\n",
+            size.width, size.height, pos.x, pos.y);
+    fflush(stdout);
+}
+
+static void
+sc_screen_emit_window_moved(struct sc_point pos) {
+    fprintf(stdout,
+            "SCRCPY_EZ_WINDOW_MOVED x=%" PRId32 " y=%" PRId32 "\n",
+            pos.x, pos.y);
+    fflush(stdout);
+}
+
+void
+sc_screen_flush_window_geometry(struct sc_screen *screen) {
+    if (screen->move_commit_timer) {
+        SDL_RemoveTimer(screen->move_commit_timer);
+        screen->move_commit_timer = 0;
+    }
+    struct sc_size size;
+    struct sc_point pos;
+    if (sc_window_geometry_take_pending_resize_on_quit(
+            &screen->window_geometry, &size, &pos)) {
+        sc_screen_emit_window_resized(size, pos);
+        return;
+    }
+    if (sc_window_geometry_take_move_report(&screen->window_geometry,
+                                            sc_tick_now(), true, &pos)) {
+        sc_screen_emit_window_moved(pos);
+    }
+}
+
+static void
+sc_screen_on_move(struct sc_screen *screen, const SDL_WindowEvent *event) {
+    if (!screen->window_shown) {
+        return;
+    }
+    struct sc_point pos = {
+        .x = event->data1,
+        .y = event->data2,
+    };
+    if (sc_window_geometry_on_window_moved(&screen->window_geometry, pos,
+                                           is_windowed(screen),
+                                           sc_tick_now())) {
+        sc_screen_arm_move_commit_timer(screen,
+                                        SC_WINDOW_GEOMETRY_MOVE_DEBOUNCE_MS);
+    }
+}
 
 #ifdef _WIN32
 static Uint64 SDLCALL
@@ -656,6 +739,10 @@ sc_screen_on_resize(struct sc_screen *screen, const SDL_WindowEvent *event) {
                      width, height);
                 tracker->time = 0;
             } else {
+                sc_window_geometry_on_window_resized(
+                    &screen->window_geometry,
+                    (struct sc_size) { width, height },
+                    is_windowed(screen), sc_tick_now());
                 sc_screen_request_resize_display(screen, width, height);
             }
         }
@@ -692,6 +779,8 @@ event_watcher(void *data, SDL_Event *event) {
     if (event->type == SDL_EVENT_WINDOW_RESIZED
             || (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && !redraw)) {
         sc_screen_on_resize(screen, &event->window);
+    } else if (event->type == SDL_EVENT_WINDOW_MOVED) {
+        sc_screen_on_move(screen, &event->window);
     }
 
     if (redraw) {
@@ -885,6 +974,9 @@ sc_screen_init(struct sc_screen *screen,
     screen->resize_tracker.time = 0;
     screen->resize_tracker.size.width = 0;
     screen->resize_tracker.size.height = 0;
+    sc_window_geometry_init(&screen->window_geometry, params->flex_display,
+                            !params->main_display);
+    screen->move_commit_timer = 0;
 
     bool ok = sc_mutex_init(&screen->mutex);
     if (!ok) {
@@ -1042,6 +1134,7 @@ sc_screen_init(struct sc_screen *screen,
         .camera = params->camera,
         .main_display = params->main_display,
         .auto_blackout = params->auto_blackout,
+        .auto_blackout_display_power = params->auto_blackout_display_power,
         .mouse_bindings = params->mouse_bindings,
         .legacy_paste = params->legacy_paste,
         .clipboard_autosync = params->clipboard_autosync,
@@ -1188,11 +1281,15 @@ sc_screen_show_initial_window(struct sc_screen *screen) {
 
     screen->window_shown = true;
     sc_sdl_show_window(screen->window);
+    sc_window_geometry_on_shown(&screen->window_geometry, window_size,
+                                sc_sdl_get_window_position(screen->window),
+                                sc_tick_now());
     sc_screen_update_content_rect(screen);
 }
 
 void
 sc_screen_hide_window(struct sc_screen *screen) {
+    sc_screen_flush_window_geometry(screen);
     sc_sdl_hide_window(screen->window);
     screen->window_shown = false;
     if (screen->calibration_timer) {
@@ -1263,6 +1360,10 @@ sc_screen_destroy(struct sc_screen *screen) {
         SDL_RemoveTimer(screen->fps_sample_timer);
         screen->fps_sample_timer = 0;
     }
+    if (screen->move_commit_timer) {
+        SDL_RemoveTimer(screen->move_commit_timer);
+        screen->move_commit_timer = 0;
+    }
     sc_texture_destroy(&screen->tex);
     sc_fps_overlay_destroy(&screen->fps_overlay);
     av_frame_free(&screen->frame);
@@ -1331,6 +1432,8 @@ resize_for_content(struct sc_screen *screen, struct sc_size old_content_size,
     target_size = get_optimal_size(target_size, new_content_size, true);
     assert(is_windowed(screen));
     set_aspect_ratio(screen, new_content_size);
+    sc_window_geometry_note_programmatic_resize(&screen->window_geometry,
+                                                target_size, sc_tick_now());
     sc_sdl_set_window_size(screen->window, target_size);
 }
 
@@ -1421,6 +1524,20 @@ sc_screen_apply_frame(struct sc_screen *screen, bool can_resize) {
 
         set_content_size(screen, new_content_size, can_resize);
         sc_screen_update_content_rect(screen);
+
+        struct sc_size reported_size;
+        struct sc_point reported_pos;
+        if (sc_window_geometry_on_frame_size_applied(
+                &screen->window_geometry, new_content_size,
+                sc_sdl_get_window_position(screen->window),
+                is_windowed(screen), sc_tick_now(),
+                &reported_size, &reported_pos)) {
+            if (screen->move_commit_timer) {
+                SDL_RemoveTimer(screen->move_commit_timer);
+                screen->move_commit_timer = 0;
+            }
+            sc_screen_emit_window_resized(reported_size, reported_pos);
+        }
     }
 
     SC_TRACE(SC_TRACE_TEXTURE_BEGIN, frame->opaque_ref, frame->pts, 0, 0, 0);
@@ -1598,6 +1715,8 @@ sc_screen_resize_to_fit(struct sc_screen *screen) {
     if (screen->render_fit == SC_RENDER_FIT_UNSCALED) {
         struct sc_size content_size = screen->content_size;
         set_aspect_ratio(screen, content_size);
+        sc_window_geometry_note_programmatic_resize(&screen->window_geometry,
+                                                    content_size, sc_tick_now());
         sc_sdl_set_window_size(screen->window, content_size);
 
         int32_t x_offset = 0;
@@ -1613,6 +1732,8 @@ sc_screen_resize_to_fit(struct sc_screen *screen) {
             struct sc_point pos = sc_sdl_get_window_position(screen->window);
             pos.x += x_offset;
             pos.y += y_offset;
+            sc_window_geometry_note_programmatic_move(&screen->window_geometry,
+                                                      pos);
             sc_sdl_set_window_position(screen->window, pos);
         }
 
@@ -1638,7 +1759,11 @@ sc_screen_resize_to_fit(struct sc_screen *screen) {
     };
 
     set_aspect_ratio(screen, screen->content_size);
+    sc_window_geometry_note_programmatic_resize(&screen->window_geometry,
+                                                optimal_size, sc_tick_now());
     sc_sdl_set_window_size(screen->window, optimal_size);
+    sc_window_geometry_note_programmatic_move(&screen->window_geometry,
+                                              new_position);
     sc_sdl_set_window_position(screen->window, new_position);
     LOGD("Resized to optimal size: %ux%u", optimal_size.width,
                                            optimal_size.height);
@@ -1654,6 +1779,8 @@ sc_screen_resize_to_pixel_perfect(struct sc_screen *screen) {
 
     struct sc_size content_size = screen->content_size;
     set_aspect_ratio(screen, content_size);
+    sc_window_geometry_note_programmatic_resize(&screen->window_geometry,
+                                                content_size, sc_tick_now());
     sc_sdl_set_window_size(screen->window, content_size);
     LOGD("Resized to pixel-perfect: %ux%u", content_size.width,
                                             content_size.height);
@@ -2399,6 +2526,21 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
         }
         return;
     }
+    if (event->type == SC_MOVE_COMMIT_EVENT) {
+        screen->move_commit_timer = 0;
+        sc_tick now = sc_tick_now();
+        struct sc_point pos;
+        if (sc_window_geometry_take_move_report(&screen->window_geometry, now,
+                                                false, &pos)) {
+            sc_screen_emit_window_moved(pos);
+        } else if (screen->window_geometry.user_move_pending
+                && screen->window_geometry.user_move_deadline > now) {
+            sc_tick rem = screen->window_geometry.user_move_deadline - now;
+            Uint32 delay_ms = (Uint32) SC_TICK_TO_MS(rem);
+            sc_screen_arm_move_commit_timer(screen, delay_ms ? delay_ms : 1);
+        }
+        return;
+    }
 
     switch (event->type) {
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -2485,6 +2627,9 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
         case SDL_EVENT_WINDOW_RESIZED:
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             sc_screen_on_resize(screen, &event->window);
+            return;
+        case SDL_EVENT_WINDOW_MOVED:
+            sc_screen_on_move(screen, &event->window);
             return;
 #endif
         case SDL_EVENT_WINDOW_RESTORED:
@@ -2714,6 +2859,7 @@ sc_screen_handle_disconnection(struct sc_screen *screen) {
                 break;
             case SDL_EVENT_QUIT:
                 LOGD("User requested to quit");
+                sc_screen_flush_window_geometry(screen);
                 fprintf(stdout, "SCRCPY_EZ_USER_CLOSE\n");
                 fflush(stdout);
                 sc_screen_interrupt_disconnect(screen);

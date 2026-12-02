@@ -26,6 +26,7 @@
 #include "trait/frame_sink.h"
 #include "trait/mouse_processor.h"
 #include "util/thread.h"
+#include "window_geometry.h"
 
 #ifdef __APPLE__
 # define SC_DISPLAY_FORCE_OPENGL_CORE_PROFILE
@@ -139,6 +140,10 @@ struct sc_screen {
         struct sc_size size;
     } resize_tracker;
 
+    // Track user window resize/move for secondary/app-window profile write-back
+    struct sc_window_geometry_tracker window_geometry;
+    SDL_TimerID move_commit_timer;
+
     // True when a HID keyboard (UHID/AOA) is used: the computer IME must be
     // forced to English while the window has focus.
     bool hid_keyboard;
@@ -180,6 +185,7 @@ struct sc_screen_params {
     bool camera;
     bool main_display;
     bool auto_blackout;
+    bool auto_blackout_display_power;
     sc_socket perspective_socket;
     unsigned perspective_input_period;
     bool perspective_scanner_alignment;
@@ -255,6 +261,10 @@ sc_screen_destroy(struct sc_screen *screen);
 // screen_destroy()
 void
 sc_screen_hide_window(struct sc_screen *screen);
+
+// flush any pending user window resize/move notification before exit
+void
+sc_screen_flush_window_geometry(struct sc_screen *screen);
 
 // toggle the fullscreen mode
 void

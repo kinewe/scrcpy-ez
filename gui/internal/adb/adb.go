@@ -27,22 +27,25 @@ import (
 // measurements must come from the raw snapshot or native-display cache, never
 // from projected cards. Dimensions use the larger side first.
 type Device struct {
-	Serial        string `json:"serial"`
-	State         string `json:"state"`    // device / unauthorized / offline
-	ConnType      string `json:"connType"` // usb / wifi / other
-	Name          string `json:"name"`     // 展示名：市场名，回退 厂商+型号，再回退序列号
-	Model         string `json:"model"`
-	Marketname    string `json:"marketname"`              // ro.product.marketname（展示信息）
-	Manufacturer  string `json:"manufacturer"`            // ro.product.manufacturer（展示信息）
-	Identity      string `json:"identity"`                // 设备档案 identity（IdentityKey 规则）
-	IdentityEpoch uint64 `json:"identityEpoch,omitempty"` // current online connection token for provisional operations
-	StableSerial  string `json:"stableSerial,omitempty"`  // 已确认完整短号；空值不会清除档案身份
-	Wireless      string `json:"wireless"`                // 同设备无线地址（USB+无线并存时），否则为空
-	WirelessIP    string `json:"wirelessIP"`              // 前端副行显示用无线地址（档案 active 排序取；无 active 为空）
-	WirelessRes   string `json:"wirelessRes"`             // 无线投屏规格，宽≥高，未知为空
-	Battery       int    `json:"battery"`                 // 0 表示未知
-	Res           string `json:"res"`                     // 原始 transport 为原生尺寸；展示卡为该模式投屏规格
-	FPS           int    `json:"fps"`                     // 原始 transport 为设备能力；展示卡为投屏 FPS 上限，0=未知
+	Serial         string `json:"serial"`
+	State          string `json:"state"`    // device / unauthorized / offline
+	ConnType       string `json:"connType"` // usb / wifi / other
+	Name           string `json:"name"`     // 展示名：市场名，回退 厂商+型号，再回退序列号
+	Model          string `json:"model"`
+	Marketname     string `json:"marketname"`              // ro.product.marketname（展示信息）
+	Manufacturer   string `json:"manufacturer"`            // ro.product.manufacturer（展示信息）
+	Identity       string `json:"identity"`                // 设备档案 identity（IdentityKey 规则）
+	IdentityEpoch  uint64 `json:"identityEpoch,omitempty"` // current online connection token for provisional operations
+	StableSerial   string `json:"stableSerial,omitempty"`  // 已确认完整短号；空值不会清除档案身份
+	Wireless       string `json:"wireless"`                // 同设备无线地址（USB+无线并存时），否则为空
+	WirelessIP     string `json:"wirelessIP"`              // 前端副行显示用无线地址（档案 active 排序取；无 active 为空）
+	WirelessRes    string `json:"wirelessRes"`             // 无线投屏规格，宽≥高，未知为空
+	Battery        int    `json:"battery"`                 // 0 表示未知
+	Charging       string `json:"charging,omitempty"`      // none / slow / fast，空表示未读取
+	ChargingWatts  int    `json:"chargingWatts,omitempty"` // 厂商上报的充电等级功率
+	ChargingPaused bool   `json:"chargingPaused,omitempty"`
+	Res            string `json:"res"` // 原始 transport 为原生尺寸；展示卡为该模式投屏规格
+	FPS            int    `json:"fps"` // 原始 transport 为设备能力；展示卡为投屏 FPS 上限，0=未知
 	// Tls = 该设备有 TLS 无线形态可用（档案 mode=tls 地址 / mDNS tls 服务在播）。
 	// WirelessForm = 档案记录的最新无线形态（tls/tcpip/空），前端"已入档"副行标注用。
 	Tls          bool   `json:"tls"`
@@ -66,22 +69,26 @@ type Device struct {
 }
 
 type cachedSpec struct {
-	mu           sync.Mutex      // refresh and track can enrich the same device concurrently
-	connection   connectionToken // raw server/transport generation; prevents address-reuse cache leakage
-	unscoped     bool            // queried before the event stream supplied a connection token
-	identity     string
-	name         string
-	marketname   string
-	manufacturer string
-	model        string
-	at           time.Time
-	battery      int
-	res          string
-	fps          int
-	weChatScan   bool
-	specAt       time.Time
-	batAt        time.Time
-	weChatScanAt time.Time
+	mu               sync.Mutex      // refresh and track can enrich the same device concurrently
+	connection       connectionToken // raw server/transport generation; prevents address-reuse cache leakage
+	unscoped         bool            // queried before the event stream supplied a connection token
+	identity         string
+	name             string
+	marketname       string
+	manufacturer     string
+	model            string
+	at               time.Time
+	battery          int
+	charging         string
+	chargingWatts    int
+	chargingSupply   uint8
+	chargingPausedAt time.Time
+	res              string
+	fps              int
+	weChatScan       bool
+	specAt           time.Time
+	batAt            time.Time
+	weChatScanAt     time.Time
 }
 
 // Manager 缓存每台设备的重查询结果（市场名永不过期，电量/规格带 TTL），
@@ -548,14 +555,20 @@ func (m *Manager) enrich(ctx context.Context, d *Device) {
 	d.Identity = IdentityKey(c.marketname, c.manufacturer, c.model, d.Serial)
 
 	if now.Sub(c.batAt) > batteryTTL {
-		if v, err := m.run(ctx, "-s", d.Serial, "shell", "dumpsys", "battery"); err == nil {
+		v, err := m.run(ctx, "-s", d.Serial, "shell", "dumpsys", "battery")
+		if err == nil {
 			c.battery = ParseBatteryLevel(v)
+		} else {
+			v = ""
 		}
+		m.updateCharging(ctx, d, c, v, now)
 		if ctx.Err() == nil {
 			c.batAt = now
 		}
 	}
 	d.Battery = c.battery
+	d.Charging, d.ChargingWatts = c.charging, c.chargingWatts
+	d.ChargingPaused = !c.chargingPausedAt.IsZero()
 
 	if now.Sub(c.weChatScanAt) > weChatScanTTL {
 		c.weChatScan = m.hasWeChatScan(ctx, d.Serial)

@@ -23,12 +23,60 @@ public final class MainDisplayBacklight implements AutoCloseable {
     private static final String LOG_PREFIX = "SCRCPY_EZ_DISPLAY_BACKLIGHT";
     private static final long BRIGHTNESS_SETTLE_MS = 1_000;
     private static final long PANEL_REAPPLY_DELAY_MS = 1_050;
+    private static final int LOCK_RETRY_ATTEMPTS = 6;
+    private static final long LOCK_RETRY_DELAY_MS = 250;
+
+    private final Object cancelMonitor = new Object();
+    private volatile int cancelSeq;
 
     private LocalServerSocket lock;
     private IBinder panel;
     private float previousBrightness;
     private boolean temporaryBrightnessActive;
     private BrightnessMonitor brightnessMonitor;
+
+    /** Interrupts any in-progress 1s settle wait or handover lock retry immediately (non-blocking). */
+    public void cancelPendingTurnOff() {
+        synchronized (cancelMonitor) {
+            cancelSeq++;
+            cancelMonitor.notifyAll();
+        }
+    }
+
+    private boolean waitInterruptibly(long delayMs, int seq) {
+        long deadline = SystemClock.uptimeMillis() + delayMs;
+        synchronized (cancelMonitor) {
+            while (cancelSeq == seq) {
+                long remaining = deadline - SystemClock.uptimeMillis();
+                if (remaining <= 0) {
+                    return true;
+                }
+                try {
+                    cancelMonitor.wait(remaining);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return false;
+        }
+    }
+
+    private LocalServerSocket acquireLockWithRetry(int seq) {
+        for (int attempt = 0; attempt < LOCK_RETRY_ATTEMPTS; attempt++) {
+            if (cancelSeq != seq) {
+                return null;
+            }
+            try {
+                return new LocalServerSocket(LOCK_NAME);
+            } catch (IOException e) {
+                if (attempt == LOCK_RETRY_ATTEMPTS - 1 || !waitInterruptibly(LOCK_RETRY_DELAY_MS, seq)) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
 
     public synchronized void toggle() {
         if (lock != null) {
@@ -46,55 +94,71 @@ public final class MainDisplayBacklight implements AutoCloseable {
     }
 
     private void turnOff(boolean requireUnlocked) {
+        int seq = cancelSeq;
+        String trigger = requireUnlocked ? " trigger=first_frame" : " trigger=manual";
         try {
             if (!Device.isScreenOn(0)) {
-                Ln.w(LOG_PREFIX + " action=unavailable reason=display_asleep");
+                Ln.w(LOG_PREFIX + " action=unavailable" + trigger + " reason=display_asleep");
                 return;
             }
             if (requireUnlocked && ServiceManager.getWindowManager().isKeyguardLocked()) {
-                Ln.i(LOG_PREFIX + " action=skip_auto reason=keyguard_locked");
+                Ln.i(LOG_PREFIX + " action=skip_auto" + trigger + " reason=keyguard_locked");
                 return;
             }
             IBinder token = Device.getSinglePhysicalDisplayToken();
             if (token == null || !SurfaceControl.getDisplayBrightnessSupport(token)) {
-                Ln.w(LOG_PREFIX + " action=unavailable reason=unsupported_panel (use MOD+O for display power)");
+                Ln.w(LOG_PREFIX + " action=unavailable" + trigger + " reason=unsupported_panel (use MOD+O for display power)");
                 return;
             }
 
             // Two main casts on the same device must not capture or restore each other's brightness.
-            lock = new LocalServerSocket(LOCK_NAME);
+            // Retry briefly across USB/Wi-Fi route switches while the exiting cleanup process finishes restoring.
+            lock = acquireLockWithRetry(seq);
+            if (lock == null) {
+                if (cancelSeq == seq) {
+                    Ln.i(LOG_PREFIX + " action=unavailable" + trigger + " reason=lock_busy");
+                }
+                return;
+            }
             DisplayManager displayManager = ServiceManager.getDisplayManager();
             previousBrightness = displayManager.getAdjustedBrightness(0);
             if (!(previousBrightness >= 0 && previousBrightness <= 1)) {
-                Ln.w(LOG_PREFIX + " action=unavailable reason=brightness_unknown");
+                Ln.w(LOG_PREFIX + " action=unavailable" + trigger + " reason=brightness_unknown");
                 return;
             }
 
             try {
                 displayManager.setTemporaryBrightness(0, 0f);
                 temporaryBrightnessActive = true;
-                // Let the system's brightness animation finish before zeroing the panel.
-                SystemClock.sleep(BRIGHTNESS_SETTLE_MS);
+                // Let the system's brightness animation finish before zeroing the panel;
+                // abort immediately if the session closes or restores during the settle window.
+                if (!waitInterruptibly(BRIGHTNESS_SETTLE_MS, seq)) {
+                    return;
+                }
             } catch (ReflectiveOperationException | RuntimeException e) {
                 // Some Android builds do not expose this call to shell. Preserve the panel-only toggle there.
                 Ln.i(LOG_PREFIX + " temporary_brightness=unavailable reason=" + e);
             }
 
+            if (cancelSeq != seq) {
+                return;
+            }
+
             if (!Device.isScreenOn(0) || (requireUnlocked && ServiceManager.getWindowManager().isKeyguardLocked())) {
-                Ln.i(LOG_PREFIX + " action=unavailable reason=display_state_changed");
+                Ln.i(LOG_PREFIX + " action=unavailable" + trigger + " reason=display_state_changed");
                 return;
             }
 
             if (SurfaceControl.setDisplayBrightness(token, -1f)) {
                 panel = token;
-                Ln.i(LOG_PREFIX + " action=off" + (requireUnlocked ? " trigger=first_frame" : "")
+                Ln.i(LOG_PREFIX + " action=off" + trigger
                         + " temporary_brightness=" + temporaryBrightnessActive);
                 startBrightnessMonitor(displayManager);
             } else {
-                Ln.w(LOG_PREFIX + " action=unavailable reason=brightness_rejected (use MOD+O for display power)");
+                Ln.w(LOG_PREFIX + " action=unavailable" + trigger + " reason=brightness_rejected (use MOD+O for display power)");
             }
-        } catch (IOException | ReflectiveOperationException | RuntimeException e) {
-            Ln.w(LOG_PREFIX + " action=unavailable reason=" + e);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Ln.w(LOG_PREFIX + " action=unavailable" + trigger + " reason=" + e);
         } finally {
             if (panel == null) {
                 restore();
@@ -114,8 +178,12 @@ public final class MainDisplayBacklight implements AutoCloseable {
         }
         boolean hadBlackout = panel != null;
         restoreBrightness();
-        if (panel != null || temporaryBrightnessActive) {
-            SystemClock.sleep(100);
+        long[] retryDelaysMs = {100, 250, 500};
+        for (long delayMs : retryDelaysMs) {
+            if (panel == null && !temporaryBrightnessActive) {
+                break;
+            }
+            SystemClock.sleep(delayMs);
             restoreBrightness();
         }
         if (panel == null && !temporaryBrightnessActive) {
@@ -123,6 +191,9 @@ public final class MainDisplayBacklight implements AutoCloseable {
             if (hadBlackout) {
                 Ln.i(LOG_PREFIX + " action=restore");
             }
+        } else {
+            Ln.w(LOG_PREFIX + " action=restore_incomplete panel=" + (panel != null)
+                    + " temporary_brightness=" + temporaryBrightnessActive);
         }
     }
 

@@ -587,6 +587,51 @@
     scanAnimationSync();
   });
 
+  function renderBatteryBadge(d, online) {
+    var badge = document.createElement('span');
+    badge.className = 'bat';
+    // Prevent inheriting the device card's hover tooltip while it is casting.
+    badge.title = '';
+    badge.textContent = d.battery + '%';
+    if (!online || (d.charging !== 'slow' && d.charging !== 'fast')) return badge;
+
+    var fast = d.charging === 'fast';
+    var watts = fast && Number.isInteger(d.chargingWatts) && d.chargingWatts > 0 ? d.chargingWatts : 0;
+    badge.classList.add('bat-charging');
+    badge.classList.add(fast ? 'bat-fast' : 'bat-slow');
+    if (d.chargingPaused) badge.classList.add('bat-paused');
+    // Device cards are rebuilt on snapshot changes. Keep the phase tied to the
+    // document timeline so an unrelated update cannot restart the animation.
+    var elapsed = document.timeline && document.timeline.currentTime;
+    if (typeof elapsed === 'number') badge.style.animationDelay = -(elapsed % (fast ? 4000 : 3200)) + 'ms';
+    var description = (fast ? '快充' : '慢充') + (d.chargingPaused ? ' · 暂停补电' : '') +
+      (watts ? ' · 充电等级 ' + watts + ' W' : '');
+    badge.setAttribute('role', 'img');
+    badge.setAttribute('aria-label', '电量 ' + d.battery + '%，' + description);
+
+    var detail = document.createElement('span');
+    detail.className = 'bat-detail';
+    var svgNS = 'http://www.w3.org/2000/svg';
+    var bolt = document.createElementNS(svgNS, 'svg');
+    bolt.setAttribute('class', fast ? 'bat-bolt bat-bolt-fast' : 'bat-bolt');
+    bolt.setAttribute('viewBox', '0 0 24 24');
+    bolt.setAttribute('aria-hidden', 'true');
+    var path = document.createElementNS(svgNS, 'path');
+    path.setAttribute('d', fast
+      ? 'M16 1 4 12h6l-4 5h5l-3 6 12-11h-6l4-5h-5Z'
+      : 'M16 1 4 13h7L8 23l12-12h-7Z');
+    bolt.appendChild(path);
+    detail.appendChild(bolt);
+    if (watts) {
+      var power = document.createElement('span');
+      power.className = 'bat-watts';
+      power.textContent = watts + 'W';
+      detail.appendChild(power);
+    }
+    badge.appendChild(detail);
+    return badge;
+  }
+
   function renderDevices(st) {
     var promoted = reconcileBatchDeviceKeys(st);
     var box = el('device-list');
@@ -669,9 +714,9 @@
     orderedDevices.forEach(function (d, i) {
       var online = d.state === 'device';
       stickyFill(d); // gui44：真空轮补电量/分辨率/无线规格
-      // 多会话：按设备 serial/无线地址/identity 绑定正确会话（各自"投屏中"徽章+停止按钮）
+      // 多会话：按设备 serial/无线地址/identity 绑定正确的停止按钮。
       var sess = SessionMap.matchSession(d, castMap);
-      var casting = !!sess; // gui44：会话存在即显示（真空窗口 state≠device 不丢徽章）
+      var casting = !!sess; // ADB 暂时离线时仍可停止现有会话。
       var key = devKey(d);
       var selected = !!batchSel[key]; // gui51：批量选中态
       var inRename = renameMode && selected;
@@ -769,31 +814,15 @@
         name.textContent = devDisplayName(d);
         if (!batchMode) {
           // gui51：批量模式只显示 点/名称/副行，以下富化标记仅在普通模式追加
-          if (casting) {
-            var badge = document.createElement('span');
-            badge.className = 'badge-cast';
-            badge.textContent = '投屏中';
-            name.appendChild(badge);
-            // gui43 实时形态标注：会话实际连接走 TLS → 「投屏中」胶囊旁加小标签
-            if (sess.cast && sess.cast.tls) {
-              var tlsCast = document.createElement('span');
-              tlsCast.className = 'tag-tls cast';
-              tlsCast.textContent = 'TLS加密';
-              name.appendChild(tlsCast);
-            }
-          } else if (d.tls) {
-            // gui12：有 TLS 可用（档案 mode=tls / mDNS tls 服务在播）→ 灰绿 TLS 标识
+          if (casting ? sess.cast && sess.cast.tls : d.tls) {
             var tlsTag = document.createElement('span');
-            tlsTag.className = 'tag-tls';
-            tlsTag.textContent = 'TLS';
+            tlsTag.className = casting ? 'tag-tls cast' : 'tag-tls';
+            tlsTag.textContent = casting ? 'TLS加密' : 'TLS';
             name.appendChild(tlsTag);
           }
           if (d.battery > 0) {
-            var b = document.createElement('span');
-            b.className = 'bat';
-            b.textContent = d.battery + '%';
             name.appendChild(document.createTextNode(' '));
-            name.appendChild(b);
+            name.appendChild(renderBatteryBadge(d, online));
           }
         }
         info.appendChild(name);
@@ -860,7 +889,7 @@
             scanBtn.className = 'btn ghost tiny scan-btn';
             scanBtn.dataset.role = 'scan';
             scanBtn.innerHTML = SCEZScanIcon.svg();
-            scanBtn.title = '微信扫一扫';
+            scanBtn.title = '';
             scanBtn.setAttribute('aria-label', '微信扫一扫');
             scanBtn.addEventListener('click', function (ev) {
               ev.stopPropagation();
@@ -882,7 +911,7 @@
           btn.disabled = true;
           btn.style.opacity = '0.55';
         } else if (casting) {
-          // 投屏中：红色"停止投屏"（StopCast(会话serial) 杀树退出 → 标签淡出）
+          // 投屏中：红色"停止投屏"。
           // stopping（主动停止已受理）→ 禁用态"正在终止…"；
           // closing（投屏窗口被点 X、bat 清理中）→ 禁用态"正在关闭…"；
           // 会话退出后快照恢复"投屏"。stopping 优先于 closing 显示。
@@ -1632,6 +1661,61 @@
       event.preventDefault();
       el(document.activeElement === el('camera-permission-ok') ? 'camera-permission-close' : 'camera-permission-ok').focus();
     }
+  });
+  var blackoutNoticeFocus = null;
+  var blackoutNoticeCurrentSerial = '';
+  function blackoutNoticeCopy(reason) {
+    if (reason === 'keyguard_locked') {
+      return '设备当前处于锁屏状态，已跳过自动黑屏\n解锁后可按 Ctrl+H 手动黑屏';
+    }
+    if (reason === 'display_asleep') {
+      return '设备实体屏未处于亮屏状态，未进入「背光归零」黑屏\n亮屏后可按 Ctrl+H 切换，或在设置改用直接「关闭屏幕」';
+    }
+    return '当前设备的系统或面板不支持「背光归零」黑屏路径\n可在设置改用直接「关闭屏幕」';
+  }
+  var blackoutNoticeDialog = SCEZAppLaunchUI.create({
+    present: function (item) {
+      blackoutNoticeFocus = document.activeElement;
+      blackoutNoticeCurrentSerial = item.serial || '';
+      var lockOnly = item.reason === 'keyguard_locked';
+      el('blackout-notice-device').textContent = (item.deviceName || '当前设备') + ' · 主投屏';
+      el('blackout-notice-message').textContent = blackoutNoticeCopy(item.reason);
+      var warnEl = el('blackout-notice-warning');
+      if (warnEl) warnEl.style.display = lockOnly ? 'none' : '';
+      var switchBtn = el('blackout-notice-switch');
+      if (switchBtn) switchBtn.style.display = lockOnly ? 'none' : '';
+      el('blackout-notice-modal').style.display = '';
+      (switchBtn && switchBtn.style.display !== 'none' ? switchBtn : el('blackout-notice-ok')).focus();
+    },
+    hide: function () {
+      blackoutNoticeCurrentSerial = '';
+      el('blackout-notice-modal').style.display = 'none';
+      if (blackoutNoticeFocus && blackoutNoticeFocus.isConnected) blackoutNoticeFocus.focus();
+    },
+    reveal: function () { if (typeof window.ShowMainWindow === 'function') window.ShowMainWindow().catch(function () {}); },
+    resolve: function () { return Promise.resolve(); }
+  });
+  ['blackout-notice-ok', 'blackout-notice-close'].forEach(function (id) {
+    el(id).addEventListener('click', function () { blackoutNoticeDialog.choose(false); });
+  });
+  el('blackout-notice-switch').addEventListener('click', function () {
+    var serial = blackoutNoticeCurrentSerial;
+    if (typeof window.EnableSessionDisplayPowerBlackout !== 'function') {
+      blackoutNoticeDialog.choose(false);
+      return;
+    }
+    EnableSessionDisplayPowerBlackout(serial).then(function () {
+      toast('已对当前主投屏启用「关闭屏幕」');
+      blackoutNoticeDialog.choose(false);
+    }).catch(function (e) {
+      toast('启用失败：' + (e && e.message ? e.message : e));
+    });
+  });
+  el('blackout-notice-modal').addEventListener('click', function (ev) {
+    if (ev.target === el('blackout-notice-modal')) blackoutNoticeDialog.choose(false);
+  });
+  el('blackout-notice-modal').addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') { event.preventDefault(); blackoutNoticeDialog.choose(false); }
   });
   var appLaunchDialog = SCEZAppLaunchUI.create({
     present: function (app, busy, error) {
@@ -6254,7 +6338,7 @@
   // ---------- 设置面板（右上角齿轮；两个开关即时保存，重启后保持） ----------
   // Go 侧 settings.json 是权威值：每次快照回家；面板打开时按它渲染开关状态。
   // 点击开关先本地翻转（即时反馈）再调 SetSettings 落盘，失败提示（快照下一轮会纠正）。
-  var settingsState = { showParamOverlay: true, closeToTray: false, keepDeviceAwake: true, autoBlackoutMainCast: true, videoSmoothing: false, videoSmoothingFrames: 2, otherAppWinSystemDecorations: true, notificationDefault: true, notificationPreview: true, notificationDevices: {}, notificationCopyMinutes: 1440 };
+  var settingsState = { showParamOverlay: true, closeToTray: false, keepDeviceAwake: true, autoBlackoutMainCast: true, autoBlackoutMode: 'backlight', videoSmoothing: false, videoSmoothingFrames: 2, otherAppWinSystemDecorations: true, notificationDefault: true, notificationPreview: true, notificationDevices: {}, notificationCopyMinutes: 1440 };
   var notificationDraft = null;
   // ---------- Device notification policies (rc.9 settings migrate in the backend) ----------
   function notificationPolicyFor(identity) {
@@ -6570,8 +6654,15 @@
     setSwitch(el('set-overlay'), settingsState.showParamOverlay);
     setSwitch(el('set-tray'), settingsState.closeToTray);
     setSwitch(el('set-keep-awake'), settingsState.keepDeviceAwake);
-    setSwitch(el('set-auto-blackout'), settingsState.autoBlackoutMainCast);
-    el('set-auto-blackout').setAttribute('aria-disabled', String(autoBlackoutSaving));
+    var autoBlackout = el('set-auto-blackout');
+    setSwitch(autoBlackout, settingsState.autoBlackoutMainCast);
+    setSettingsDisclosure(el('set-auto-blackout-details'), settingsState.autoBlackoutMainCast, autoBlackout);
+    ['backlight', 'display_power'].forEach(function (mode) {
+      var button = el(mode === 'backlight' ? 'set-blackout-backlight' : 'set-blackout-power');
+      button.setAttribute('aria-pressed', settingsState.autoBlackoutMode === mode ? 'true' : 'false');
+      button.disabled = !settingsState.autoBlackoutMainCast || autoBlackoutSaving;
+    });
+    autoBlackout.setAttribute('aria-disabled', String(autoBlackoutSaving));
     setSwitch(el('set-force-perspective-key'), settingsState.forcePerspectiveColorKey);
     el('set-force-perspective-key').setAttribute('aria-disabled', String(forcePerspectiveKeySaving));
     var smoothing = el('set-smoothing');
@@ -6593,6 +6684,7 @@
     settingsState.keepDeviceAwake = st.settings.keepDeviceAwake !== false;
     if (!autoBlackoutSaving) {
       settingsState.autoBlackoutMainCast = st.settings.autoBlackoutMainCast !== false;
+      settingsState.autoBlackoutMode = st.settings.autoBlackoutMode === 'display_power' ? 'display_power' : 'backlight';
     }
     if (!forcePerspectiveKeySaving) {
       settingsState.forcePerspectiveColorKey = st.settings.forcePerspectiveColorKey === true;
@@ -6682,6 +6774,7 @@
     settingsState.autoBlackoutMainCast = !previous;
     autoBlackoutSaving = true;
     renderSettings();
+    revealSettingsDisclosure(el('set-auto-blackout-details'));
     SetAutoBlackoutMainCast(!previous).catch(function (e) {
       settingsState.autoBlackoutMainCast = previous;
       toast('设置保存失败：' + (e && e.message ? e.message : e));
@@ -6697,6 +6790,25 @@
       toggleAutoBlackout();
     }
   });
+
+  function selectAutoBlackoutMode(mode) {
+    if (autoBlackoutSaving || !settingsState.autoBlackoutMainCast || settingsState.autoBlackoutMode === mode) return;
+    var previous = settingsState.autoBlackoutMode;
+    settingsState.autoBlackoutMode = mode;
+    autoBlackoutSaving = true;
+    renderSettings();
+    SetAutoBlackoutMode(mode).then(function () {
+      autoBlackoutSaving = false;
+      renderSettings();
+    }).catch(function (e) {
+      autoBlackoutSaving = false;
+      settingsState.autoBlackoutMode = previous;
+      renderSettings();
+      toast('设置保存失败：' + (e && e.message ? e.message : e));
+    });
+  }
+  el('set-blackout-backlight').addEventListener('click', function () { selectAutoBlackoutMode('backlight'); });
+  el('set-blackout-power').addEventListener('click', function () { selectAutoBlackoutMode('display_power'); });
 
   var forcePerspectiveKeySaving = false;
   function toggleForcePerspectiveColorKey() {
@@ -6794,6 +6906,17 @@
       appLaunchDialog.sync(st.appWins || []);
       cameraPermissionDialog.sync((st.appWins || []).filter(function (w) { return w.cameraPermissionID > 0; }).map(function (w) {
         return Object.assign({}, w, {notificationWindow: false, launchFailureID: w.cameraPermissionID, phase: 'app-camera-permission'});
+      }));
+      blackoutNoticeDialog.sync((st.sessions || []).filter(function (s) { return s.active && s.blackoutNoticeID > 0; }).map(function (s) {
+        return {
+          serial: s.serial || s.identity || '',
+          pkg: 'main-blackout-notice',
+          deviceName: s.devName || s.serial || '当前设备',
+          reason: s.blackoutNoticeReason || 'unavailable',
+          notificationWindow: false,
+          launchFailureID: s.blackoutNoticeID,
+          phase: 'main-blackout-notice'
+        };
       }));
       var j = JSON.stringify(st);
       var changed = j !== lastJson;

@@ -30,11 +30,15 @@ public final class CleanUp {
     private static final int PENDING_TOGGLE_BACKLIGHT = 1 << 2;
     private static final int PENDING_RESTORE_BACKLIGHT = 1 << 3;
     private static final int PENDING_AUTO_BLACKOUT = 1 << 4;
+    private static final int PENDING_BG_NOTIFICATION = 1 << 5;
     private static final int TOGGLE_BACKLIGHT = 3;
     private static final int RESTORE_BACKLIGHT = 4;
     private static final int AUTO_BLACKOUT = 5;
+    private static final int ARM_BG_NOTIFICATION = 6;
+    private static final int DISARM_BG_NOTIFICATION = 7;
     private int pendingChanges;
     private boolean pendingRestoreDisplayPower;
+    private boolean pendingCancelBgNotification;
 
     private String perspectiveMac;
     private final AppPowerSave appPowerSave;
@@ -245,7 +249,9 @@ public final class CleanUp {
             while (true) {
                 int localPendingChanges;
                 boolean localPendingRestoreDisplayPower;
+                boolean localPendingCancelBgNotification;
                 String localPerspectiveMac;
+                boolean isInterrupted;
                 synchronized (this) {
                     while (!interrupted && pendingChanges == 0) {
                         try {
@@ -254,17 +260,42 @@ public final class CleanUp {
                             throw new AssertionError("Clean up thread MUST NOT be interrupted");
                         }
                     }
-                    if (interrupted) {
-                        break;
+                    isInterrupted = interrupted;
+                    if (isInterrupted) {
+                        localPendingChanges = 0;
+                        localPendingRestoreDisplayPower = false;
+                        localPendingCancelBgNotification = false;
+                        localPerspectiveMac = null;
+                        if ((pendingChanges & PENDING_CHANGE_DISPLAY_POWER) != 0 && pendingRestoreDisplayPower) {
+                            localPendingChanges |= PENDING_CHANGE_DISPLAY_POWER;
+                            localPendingRestoreDisplayPower = true;
+                        }
+                        if ((pendingChanges & PENDING_BG_NOTIFICATION) != 0 && !pendingCancelBgNotification) {
+                            localPendingChanges |= PENDING_BG_NOTIFICATION;
+                            localPendingCancelBgNotification = false;
+                        }
+                        pendingChanges = 0;
+                        if (localPendingChanges == 0) {
+                            break;
+                        }
+                    } else {
+                        localPendingChanges = pendingChanges;
+                        localPendingRestoreDisplayPower = pendingRestoreDisplayPower;
+                        localPendingCancelBgNotification = pendingCancelBgNotification;
+                        localPerspectiveMac = perspectiveMac;
+                        pendingChanges = 0;
                     }
-                    localPendingChanges = pendingChanges;
-                    localPendingRestoreDisplayPower = pendingRestoreDisplayPower;
-                    localPerspectiveMac = perspectiveMac;
-                    pendingChanges = 0;
                 }
                 if ((localPendingChanges & PENDING_CHANGE_DISPLAY_POWER) != 0) {
                     out.write(localPendingRestoreDisplayPower ? 1 : 0);
                     out.flush();
+                }
+                if ((localPendingChanges & PENDING_BG_NOTIFICATION) != 0) {
+                    out.write(localPendingCancelBgNotification ? ARM_BG_NOTIFICATION : DISARM_BG_NOTIFICATION);
+                    out.flush();
+                }
+                if (isInterrupted) {
+                    break;
                 }
                 if ((localPendingChanges & PENDING_PERSPECTIVE_ASSOCIATION) != 0) {
                     out.write(2);
@@ -316,6 +347,12 @@ public final class CleanUp {
         notify();
     }
 
+    public synchronized void setCancelBgNotificationOnExit(boolean cancelOnExit) {
+        pendingCancelBgNotification = cancelOnExit;
+        pendingChanges |= PENDING_BG_NOTIFICATION;
+        notify();
+    }
+
     public static void unlinkSelf() {
         try {
             new File(Server.SERVER_PATH).delete();
@@ -354,43 +391,72 @@ public final class CleanUp {
 
         // Dynamic option
         boolean restoreDisplayPower = false;
+        boolean cancelBgNotification = false;
         String perspectiveAssociation = "";
 
+        java.util.concurrent.ExecutorService backlightExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "cleanup-backlight");
+            t.setDaemon(true);
+            return t;
+        });
+
         try (MainDisplayBacklight backlight = new MainDisplayBacklight()) {
-            // Wait for the server to die
-            int msg;
-            while ((msg = System.in.read()) != -1) {
-                if (msg == 2) {
-                    byte[] address = new byte[17];
-                    new java.io.DataInputStream(System.in).readFully(address);
-                    perspectiveAssociation = new String(address, java.nio.charset.StandardCharsets.US_ASCII);
-                    continue;
-                }
-                if (msg == TOGGLE_BACKLIGHT) {
-                    if (displayId == 0) {
-                        backlight.toggle();
+            try {
+                // Wait for the server to die; never block pipe reads during the 1s brightness settle.
+                int msg;
+                while ((msg = System.in.read()) != -1) {
+                    if (msg == 2) {
+                        byte[] address = new byte[17];
+                        new java.io.DataInputStream(System.in).readFully(address);
+                        perspectiveAssociation = new String(address, java.nio.charset.StandardCharsets.US_ASCII);
+                        continue;
                     }
-                    continue;
-                }
-                if (msg == RESTORE_BACKLIGHT) {
-                    backlight.restore();
-                    continue;
-                }
-                if (msg == AUTO_BLACKOUT) {
-                    if (displayId == 0) {
-                        backlight.turnOffAfterFirstFrame();
+                    if (msg == TOGGLE_BACKLIGHT) {
+                        if (displayId == 0) {
+                            backlightExecutor.execute(backlight::toggle);
+                        }
+                        continue;
                     }
-                    continue;
+                    if (msg == RESTORE_BACKLIGHT) {
+                        backlight.cancelPendingTurnOff();
+                        backlightExecutor.execute(backlight::restore);
+                        continue;
+                    }
+                    if (msg == AUTO_BLACKOUT) {
+                        if (displayId == 0) {
+                            backlightExecutor.execute(backlight::turnOffAfterFirstFrame);
+                        }
+                        continue;
+                    }
+                    if (msg == ARM_BG_NOTIFICATION) {
+                        cancelBgNotification = true;
+                        continue;
+                    }
+                    if (msg == DISARM_BG_NOTIFICATION) {
+                        cancelBgNotification = false;
+                        continue;
+                    }
+                    // Only restore display power
+                    assert msg == 0 || msg == 1;
+                    restoreDisplayPower = msg != 0;
                 }
-                // Only restore display power
-                assert msg == 0 || msg == 1;
-                restoreDisplayPower = msg != 0;
+            } catch (IOException e) {
+                // Expected when the server is dead
+            } finally {
+                backlight.cancelPendingTurnOff();
+                backlightExecutor.shutdownNow();
+                try {
+                    backlightExecutor.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
             }
-        } catch (IOException e) {
-            // Expected when the server is dead
         }
 
         Ln.i("Cleaning up");
+        if (cancelBgNotification) {
+            BgNotification.cancelNotification();
+        }
         if (args.length > 6 && !args[6].isEmpty()) {
             AppPowerSave.releaseOwner(args[6]);
         }

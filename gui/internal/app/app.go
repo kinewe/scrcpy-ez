@@ -102,8 +102,10 @@ type Session struct {
 	Stopping  bool      `json:"stopping"`           // StopCast 已受理、bat 未退出（"正在终止…"）
 	Closing   bool      `json:"closing"`            // 投屏窗口被点 X 关闭、bat 清理中未退出（"正在关闭…"）
 	Mode      string    `json:"mode"`               // 当前投屏模式：usb/wifi（参数浮窗自动定位用）
-	StartedAt int64     `json:"startedAt"`          // unix 毫秒（标签排序：按 StartCast 时间）
-	Cast      CastState `json:"cast"`               // 会话内容（跟会话：状态/规格/日志）
+	StartedAt            int64     `json:"startedAt"`                      // unix 毫秒（标签排序：按 StartCast 时间）
+	BlackoutNoticeID     uint64    `json:"blackoutNoticeID,omitempty"`     // 未进入背光归零黑屏时的一次性弹窗序号
+	BlackoutNoticeReason string    `json:"blackoutNoticeReason,omitempty"` // 原因码（unsupported_panel / brightness_rejected / keyguard_locked 等）
+	Cast                 CastState `json:"cast"`                           // 会话内容（跟会话：状态/规格/日志）
 }
 
 // NewDeviceInfo 是"检测到新设备"弹窗的内容（轮 B 目标 1）：
@@ -268,8 +270,10 @@ type sessionState struct {
 	usbSerial     string                 // USB transport serial（params.Serial；可能为空）
 	startedAt     time.Time              // StartCast 时间（标签排序；重启沿用保持位置）
 	endedAt       time.Time              // bat 退出时间（结束态会话 GC 用）
-	identityCheck *wirelessIdentityCheck // originating online transport epoch
-	identity      string                 // 设备档案 identity（弹窗判重/前端绑定/防同设备双开会话）
+	identityCheck        *wirelessIdentityCheck // originating online transport epoch
+	identity             string                 // 设备档案 identity（弹窗判重/前端绑定/防同设备双开会话）
+	blackoutNoticeID     uint64                 // 本次会话未进入背光归零黑屏时的弹窗序号（0=未触发）
+	blackoutNoticeReason string                 // 未进入背光归零黑屏的原因码
 }
 
 // popupState 是新设备弹窗的后端状态机（轮 B 目标 1）。
@@ -326,9 +330,11 @@ type App struct {
 	// 应用窗口（二期 Step 3）：key=serial#pkg 的虚拟屏会话（独立于主投屏）；
 	// physCache=设备物理参数（等比 dpi 输入，wm size/density 长 TTL）；
 	// physMu 独立小锁：查询 adb 时不占 a.mu。
-	appWins            map[string]*appWinState
-	recentCastLogs     map[castLogKey]RecentCastLog // protected by mu
-	appLaunchNoticeSeq uint64                       // protected by mu; distinguishes failed launch attempts
+	appWins                 map[string]*appWinState
+	recentCastLogs          map[castLogKey]RecentCastLog // protected by mu
+	appLaunchNoticeSeq      uint64                       // protected by mu; distinguishes failed launch attempts
+	blackoutNoticeSeq       uint64                       // protected by mu; distinguishes backlight blackout notices
+	blackoutNoticePresenter func(BlackoutNoticeEvent)    // 可选：主投屏浮层原生弹窗（空时回退 WebView 弹窗）
 	// 微信扫一扫直达的一次性提示（系统拦截时提示重试；成功实证入档是静默的）。
 	// 由 a.mu 保护。
 	weChatScanNotice string
@@ -737,6 +743,10 @@ func (a *App) SetKeepDeviceAwake(enabled bool) error {
 
 func (a *App) SetAutoBlackoutMainCast(enabled bool) error {
 	return a.settings.SetAutoBlackoutMainCast(enabled)
+}
+
+func (a *App) SetAutoBlackoutMode(mode string) error {
+	return a.settings.SetAutoBlackoutMode(mode)
 }
 
 func (a *App) SetForcePerspectiveColorKey(enabled bool) error {
@@ -4595,6 +4605,10 @@ func mergeUsbPrimary(a *adb.Device, b adb.Device) {
 	if battery == 0 {
 		battery = b.Battery
 	}
+	charging, chargingWatts, chargingPaused := a.Charging, a.ChargingWatts, a.ChargingPaused
+	if b.State == "device" && (a.State != "device" || charging == "") {
+		charging, chargingWatts, chargingPaused = b.Charging, b.ChargingWatts, b.ChargingPaused
+	}
 	res := a.Res
 	if res == "" {
 		res = b.Res
@@ -4613,21 +4627,24 @@ func mergeUsbPrimary(a *adb.Device, b adb.Device) {
 		wform = b.WirelessForm
 	}
 	*a = adb.Device{
-		Serial:       usbSerial,
-		State:        st,
-		ConnType:     "usb",
-		Name:         name,
-		Model:        model,
-		Marketname:   market,
-		Manufacturer: man,
-		Identity:     identity,
-		Wireless:     wifiAddr,
-		WirelessRes:  wres,
-		Battery:      battery,
-		Res:          res,
-		FPS:          fps,
-		Tls:          tls,
-		WirelessForm: wform,
+		Serial:         usbSerial,
+		State:          st,
+		ConnType:       "usb",
+		Name:           name,
+		Model:          model,
+		Marketname:     market,
+		Manufacturer:   man,
+		Identity:       identity,
+		Wireless:       wifiAddr,
+		WirelessRes:    wres,
+		Battery:        battery,
+		Charging:       charging,
+		ChargingWatts:  chargingWatts,
+		ChargingPaused: chargingPaused,
+		Res:            res,
+		FPS:            fps,
+		Tls:            tls,
+		WirelessForm:   wform,
 	}
 }
 
@@ -5467,16 +5484,24 @@ func (a *App) snapshotRaw() Snapshot {
 		} else {
 			c.Log = append([]string{}, c.Log...)
 		}
+		var noticeID uint64
+		var noticeReason string
+		if a.blackoutNoticePresenter == nil {
+			noticeID = st.blackoutNoticeID
+			noticeReason = st.blackoutNoticeReason
+		}
 		sessions = append(sessions, Session{
-			Serial:    serial,
-			DevName:   c.DevName,
-			Identity:  st.identity,
-			Active:    c.Active || st.restarting, // 重启间隙（已退出、待重跑）标签不淡出
-			Stopping:  st.stopping,               // StopCast 已受理 → 前端"正在终止…"（onExit/超时复位）
-			Closing:   st.closing,                // 投屏窗口 X 已关闭、bat 清理中（前端"正在关闭…"；onExit 复位）
-			Mode:      c.Mode,
-			StartedAt: st.startedAt.UnixMilli(),
-			Cast:      c,
+			Serial:               serial,
+			DevName:              c.DevName,
+			Identity:             st.identity,
+			Active:               c.Active || st.restarting, // 重启间隙（已退出、待重跑）标签不淡出
+			Stopping:             st.stopping,               // StopCast 已受理 → 前端"正在终止…"（onExit/超时复位）
+			Closing:              st.closing,                // 投屏窗口 X 已关闭、bat 清理中（前端"正在关闭…"；onExit 复位）
+			Mode:                 c.Mode,
+			StartedAt:            st.startedAt.UnixMilli(),
+			BlackoutNoticeID:     noticeID,
+			BlackoutNoticeReason: noticeReason,
+			Cast:                 c,
 		})
 	}
 	// 顺序稳定：按 StartCast 时间升序；同刻按 serial（设备名稳定键）
@@ -5768,6 +5793,7 @@ func (a *App) StartCast(serial string) error {
 	params.KeepDeviceAwake = settings.KeepDeviceAwake
 	params.KeepDeviceAwakeSet = true
 	params.AutoBlackoutMainCast = settings.AutoBlackoutMainCast
+	params.AutoBlackoutMode = settings.AutoBlackoutMode
 	params.VideoSmoothing = settings.VideoSmoothing
 	params.VideoSmoothingFrames = settings.VideoSmoothingFrames
 	params.VideoSmoothingSet = true
@@ -6950,6 +6976,72 @@ func appendCastLog(lines []string, line string) []string {
 	return lines
 }
 
+// BlackoutNoticeEvent 描述一次“主投屏未进入背光归零黑屏”的提示事件。
+type BlackoutNoticeEvent struct {
+	ID          uint64
+	Serial      string
+	Serials     []string
+	DevName     string
+	Reason      string
+	CurrentMode string
+}
+
+// SetBlackoutNoticePresenter 注册主投屏黑屏提示的原生浮层展示器（Windows 下直接弹在主投屏窗口上）。
+func (a *App) SetBlackoutNoticePresenter(fn func(BlackoutNoticeEvent)) {
+	a.mu.Lock()
+	a.blackoutNoticePresenter = fn
+	a.mu.Unlock()
+}
+
+// CastWindowSerials 返回指定会话用于定位主投屏 scrcpy.exe 窗口的候选 serial 列表。
+func (a *App) CastWindowSerials(serial string) []string {
+	a.mu.RLock()
+	devs := append([]adb.Device{}, a.devices...)
+	a.mu.RUnlock()
+	return frontCandidateSerials(serial, devs, a.identityOf, a.profiles.Entry)
+}
+
+// EnableSessionDisplayPowerBlackout 仅对当前会话的主投屏窗口立即启用「关闭屏幕」策略，
+// 不修改全局 settings.json 中的黑屏方式选项。
+func (a *App) EnableSessionDisplayPowerBlackout(serial string, hwnd uintptr) error {
+	return bridge.EnableMainCastDisplayPowerBlackout(hwnd, a.CastWindowSerials(serial))
+}
+
+// parseBacklightNotice 检测主投屏服务端日志中“未进入背光发光归零机制”的信号，
+// 并区分是否来自用户手动按 Ctrl+H 触发（trigger=manual）。
+func parseBacklightNotice(line string) (reason string, manual bool, ok bool) {
+	if strings.Contains(line, "SCRCPY_EZ_DISPLAY_BACKLIGHT") &&
+		(strings.Contains(line, "action=unavailable") ||
+			strings.Contains(line, "action=skip_auto") ||
+			strings.Contains(line, "reapply_error")) {
+		reason = "unavailable"
+		if idx := strings.Index(line, "reason="); idx >= 0 {
+			rest := line[idx+len("reason="):]
+			if end := strings.IndexAny(rest, " \t\r\n("); end >= 0 {
+				rest = rest[:end]
+			}
+			rest = strings.TrimSpace(rest)
+			if rest != "" {
+				reason = rest
+			}
+		}
+		if reason == "lock_busy" {
+			return "", false, false
+		}
+		manual = strings.Contains(line, "trigger=manual")
+		return reason, manual, true
+	}
+	if strings.Contains(line, "Main display backlight toggle requires the cleanup process") {
+		return "cleanup_unavailable", true, true
+	}
+	return "", false, false
+}
+
+func parseBacklightNoticeReason(line string) (string, bool) {
+	reason, _, ok := parseBacklightNotice(line)
+	return reason, ok
+}
+
 // applyEventLocked 把分类事件应用到指定会话（持锁内部版）：
 // 日志缓冲/模式判定/输入状态机/规格与纹理/阶段文案——全部只作用于
 // 该会话自己的 cast，绝不串到其他会话。
@@ -6963,6 +7055,37 @@ func (a *App) applyEventLocked(st *sessionState, ev bridge.Event) {
 	c.Stalled = false
 	c.StallSecs = 0
 	c.Log = appendCastLog(c.Log, ev.Text)
+	if st.cast.Active {
+		if reason, manual, ok := parseBacklightNotice(ev.Text); ok {
+			shouldNotify := manual ||
+				st.blackoutNoticeID == 0 ||
+				(st.blackoutNoticeReason == "keyguard_locked" && reason != "keyguard_locked")
+			if shouldNotify {
+				a.blackoutNoticeSeq++
+				st.blackoutNoticeID = a.blackoutNoticeSeq
+				st.blackoutNoticeReason = reason
+				if presenter := a.blackoutNoticePresenter; presenter != nil {
+					serial := st.cast.Serial
+					devName := st.cast.DevName
+					noticeID := st.blackoutNoticeID
+					currentMode := AutoBlackoutModeBacklight
+					if a.settings != nil {
+						currentMode = a.settings.Get().AutoBlackoutMode
+					}
+					go func() {
+						presenter(BlackoutNoticeEvent{
+							ID:          noticeID,
+							Serial:      serial,
+							Serials:     a.CastWindowSerials(serial),
+							DevName:     devName,
+							Reason:      reason,
+							CurrentMode: currentMode,
+						})
+					}()
+				}
+			}
+		}
+	}
 
 	// 模式判定（修复误判）：只接受"真实模式行"（[高清]/[流畅]/[custom]/[学习] 有线/
 	// 进入无线模式/无线模式尝试连接）携带的 Mode；"保存无线地址"等学习行 Mode 为空，
@@ -7026,6 +7149,8 @@ func (a *App) applyEventLocked(st *sessionState, ev bridge.Event) {
 		// 顺带清 stopping——重连/切换也不该有停止态。
 		st.closing = false
 		st.stopping = false
+		st.blackoutNoticeID = 0
+		st.blackoutNoticeReason = ""
 		c.Spec = nil
 		c.LastError = ""
 		if txt, ok := phaseText(ev.Kind); ok {

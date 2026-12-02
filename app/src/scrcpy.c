@@ -256,6 +256,9 @@ event_loop(struct scrcpy *s, bool has_screen) {
                 return SCRCPY_EXIT_SUCCESS;
             case SDL_EVENT_QUIT:
                 LOGD("User requested to quit");
+                if (has_screen) {
+                    sc_screen_flush_window_geometry(&s->screen);
+                }
                 fprintf(stdout, "SCRCPY_EZ_USER_CLOSE\n");
                 fflush(stdout);
                 if (has_screen) {
@@ -264,6 +267,9 @@ event_loop(struct scrcpy *s, bool has_screen) {
                 restore_device_screen(s, has_screen);
                 return SCRCPY_EXIT_SUCCESS;
             case SC_EVENT_ROUTE_SWITCH:
+                if (has_screen) {
+                    sc_screen_flush_window_geometry(&s->screen);
+                }
                 fprintf(stdout, "SCRCPY_EZ_ROUTE_SWITCH\n");
                 fflush(stdout);
                 restore_device_screen(s, has_screen);
@@ -274,6 +280,9 @@ event_loop(struct scrcpy *s, bool has_screen) {
                 // same sentinel line for the GUI, exit code 0 so the launcher
                 // script stops the mirroring loop instead of reconnecting.
                 LOGI("Stop mirroring requested from device notification");
+                if (has_screen) {
+                    sc_screen_flush_window_geometry(&s->screen);
+                }
                 fprintf(stdout, "SCRCPY_EZ_USER_CLOSE\n");
                 fflush(stdout);
                 if (has_screen) {
@@ -865,7 +874,7 @@ scrcpy(struct scrcpy_options *options) {
         };
 
         if (!sc_controller_init(&s->controller, s->server.control_socket,
-            (options->new_display || (options->keep_active && !options->display_id))
+            (options->new_display || !options->display_id)
                 && options->video_source == SC_VIDEO_SOURCE_DISPLAY,
             &controller_cbs, NULL)) {
             goto end;
@@ -1028,6 +1037,9 @@ aoa_complete:
         char *auto_blackout = sc_get_env("SCEZ_AUTO_BLACKOUT_MAIN_CAST");
         bool enable_auto_blackout = auto_blackout && !strcmp(auto_blackout, "1");
         free(auto_blackout);
+        char *blackout_mode = sc_get_env("SCEZ_AUTO_BLACKOUT_MODE");
+        bool auto_blackout_display_power = blackout_mode && !strcmp(blackout_mode, "display_power");
+        free(blackout_mode);
         struct sc_screen_params screen_params = {
             .video = options->video_playback,
             .camera = options->video_source == SC_VIDEO_SOURCE_CAMERA,
@@ -1035,6 +1047,7 @@ aoa_complete:
             .auto_blackout = enable_auto_blackout && main_display && controller
                           && options->video_playback && options->cleanup && !options->turn_screen_off
                           && options->video_source == SC_VIDEO_SOURCE_DISPLAY,
+            .auto_blackout_display_power = auto_blackout_display_power,
             .perspective_socket = s->server.perspective_socket,
             .perspective_input_period = options->perspective_input_period,
             .perspective_scanner_alignment = options->start_app

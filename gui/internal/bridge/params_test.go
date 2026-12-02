@@ -116,6 +116,16 @@ func TestCastEnvAutoBlackout(t *testing.T) {
 		if got := values["SCEZ_AUTO_BLACKOUT_MAIN_CAST"]; got != want {
 			t.Fatalf("automatic blackout setting: got %q, want %q", got, want)
 		}
+		if enabled && values["SCEZ_AUTO_BLACKOUT_MODE"] != "backlight" {
+			t.Fatalf("default blackout mode: got %q, want backlight", values["SCEZ_AUTO_BLACKOUT_MODE"])
+		}
+		if !enabled && values["SCEZ_AUTO_BLACKOUT_MODE"] != "" {
+			t.Fatalf("disabled blackout should not set mode: got %q", values["SCEZ_AUTO_BLACKOUT_MODE"])
+		}
+	}
+	values := envMap(castEnv(CastParams{AutoBlackoutMainCast: true, AutoBlackoutMode: "display_power"}, "auto-blackout-power"))
+	if values["SCEZ_AUTO_BLACKOUT_MODE"] != "display_power" {
+		t.Fatalf("display_power mode: got %q", values["SCEZ_AUTO_BLACKOUT_MODE"])
 	}
 }
 
@@ -396,6 +406,44 @@ func TestVdFollowMainOrientationTransportSelection(t *testing.T) {
 	for k, v := range map[string]string{"SCEZ_VD_FOLLOW_MAIN_ORIENTATION": "1", "SCEZ_VD_FOLLOW_MAIN_ORIENTATION_USB": "1", "SCEZ_VD_FOLLOW_MAIN_ORIENTATION_WIFI": "0"} {
 		if e[k] != v {
 			t.Fatalf("%s=%s want %s", k, e[k], v)
+		}
+	}
+}
+
+func TestVdWindowPositionInjection(t *testing.T) {
+	// USB set to (0,0), WiFi set to negative secondary monitor (-1200, 150)
+	params := CastParams{
+		VdSize:         "1280x720",
+		VdWindowX:      0,
+		VdWindowY:      0,
+		VdWindowPosSet: true,
+		VdUsb:          VdModeParams{Size: "1280x720", WindowX: 0, WindowY: 0, WindowPosSet: true},
+		VdWifi:         VdModeParams{Size: "960x1080", WindowX: -1200, WindowY: 150, WindowPosSet: true},
+	}
+	env := envMap(castEnv(params, "tag-pos"))
+	want := map[string]string{
+		"SCEZ_VD_WIN_X":      "0",
+		"SCEZ_VD_WIN_Y":      "0",
+		"SCEZ_VD_WIN_X_USB":  "0",
+		"SCEZ_VD_WIN_Y_USB":  "0",
+		"SCEZ_VD_WIN_X_WIFI": "-1200",
+		"SCEZ_VD_WIN_Y_WIFI": "150",
+	}
+	for k, w := range want {
+		if got, ok := env[k]; !ok || got != w {
+			t.Fatalf("%s = %q (ok=%v), want %q", k, got, ok, w)
+		}
+	}
+
+	// Unset WindowPosSet must omit all SCEZ_VD_WIN_* variables
+	envUnset := envMap(castEnv(CastParams{
+		VdSize: "1280x720",
+		VdUsb:  VdModeParams{Size: "1280x720", WindowX: 100, WindowY: 200, WindowPosSet: false},
+		VdWifi: VdModeParams{Size: "1280x720"},
+	}, "tag-pos-unset"))
+	for _, k := range []string{"SCEZ_VD_WIN_X", "SCEZ_VD_WIN_Y", "SCEZ_VD_WIN_X_USB", "SCEZ_VD_WIN_Y_USB", "SCEZ_VD_WIN_X_WIFI", "SCEZ_VD_WIN_Y_WIFI"} {
+		if _, ok := envUnset[k]; ok {
+			t.Fatalf("WindowPosSet=false should not inject %s (env=%v)", k, envUnset)
 		}
 	}
 }

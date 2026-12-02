@@ -239,6 +239,11 @@ func (a *App) startAppWinSession(serial, pkg, name string, notification, restart
 	// v2.1.74：档案 Size=长边 → 按设备宽高比换算 WxH 注入（native=内存读，无慢 IO）。
 	native := a.nativeRes(identity)
 	if wechatScanner {
+		// 设备页「微信扫一扫」按钮豁免窗口尺寸/比例/位置记忆：始终以设备默认档居中开启，
+		// 不继承普通微信窗口拖动记录，本会话的拖动与缩放也不回写档案。
+		def := a.appWinDefaults(identity)
+		ap.Usb = def.Usb
+		ap.Wifi = def.Wifi
 		ap.Usb.Perspective = true
 		ap.Wifi.Perspective = true
 	}
@@ -267,6 +272,9 @@ func (a *App) startAppWinSession(serial, pkg, name string, notification, restart
 	params.VdFollowMainOrientation = cur.FollowMainOrientation
 	params.VdMaxSize = cur.MaxSize
 	params.VdAudio = cur.Audio
+	params.VdWindowX = cur.WindowX
+	params.VdWindowY = cur.WindowY
+	params.VdWindowPosSet = cur.WindowPosSet
 	params.VdIme = "local"
 	params.PerspectiveCamera = cur.Perspective
 	params.PerspectiveInputFPS = cur.PerspectiveInputFPS
@@ -430,6 +438,12 @@ var appLaunchResult = regexp.MustCompile(`SCRCPY_EZ_APP_LAUNCH=(reused|started|r
 // SCRCPY_EZ_PERSPECTIVE_CALIB key=<几何键> map=m0,...,m5 rms=..
 var perspectiveCalibResult = regexp.MustCompile(`SCRCPY_EZ_PERSPECTIVE_CALIB key=([^ ]+) map=([-0-9eE.,]+)`)
 
+// 应用窗口拖动缩放/移动回写标记（由客户端在用户手动调整窗口后输出）：
+// SCRCPY_EZ_WINDOW_RESIZED w=<宽> h=<高> x=<X> y=<Y>
+// SCRCPY_EZ_WINDOW_MOVED x=<X> y=<Y>
+var windowResizedEvent = regexp.MustCompile(`SCRCPY_EZ_WINDOW_RESIZED w=([0-9]+) h=([0-9]+) x=(-?[0-9]+) y=(-?[0-9]+)\b`)
+var windowMovedEvent = regexp.MustCompile(`SCRCPY_EZ_WINDOW_MOVED x=(-?[0-9]+) y=(-?[0-9]+)\b`)
+
 func (a *App) onAppWinLine(serial, pkg, line string) {
 	a.onAppWinLineFor(serial, pkg, nil, line)
 }
@@ -466,6 +480,10 @@ func (a *App) onAppWinLineFor(serial, pkg string, r Runner, line string) {
 	}
 	// v2.1.81：原始输出缓冲（任何行，含未分类行——与主投屏 applyEventLocked 同模式）
 	st.log = appendCastLog(st.log, ev.Text)
+	if ev.Mode != "" && st.mode != ev.Mode {
+		st.mode = ev.Mode
+		bridge.DebugLog("[appwin] 会话形态更新 → %s serial=%s pkg=%s", ev.Mode, serial, pkg)
+	}
 	switch ev.Kind {
 	case bridge.KindUserClose:
 		// v2.1.72（照抄主投屏卡片设计）：参数重启间隙的停止输出不算"用户关窗"——
@@ -578,10 +596,29 @@ func (a *App) onAppWinLineFor(serial, pkg string, r Runner, line string) {
 		a.retryWirelessIdentityLocked(st.identityCheck)
 	}
 	identity := st.identity
+	sessionMode := st.mode
+	skipGeometryPersist := st.wechatScanner || st.restarting
 	nativeAlphaPresented := !st.closing && !st.restarting && !st.notificationWindow &&
 		strings.HasSuffix(strings.TrimSpace(line), "INFO: SCRCPY_EZ_NATIVE_ALPHA_PRESENTED")
 	name := st.name
 	a.mu.Unlock()
+	if !skipGeometryPersist {
+		if match := windowResizedEvent.FindStringSubmatch(line); len(match) == 5 {
+			w, errW := strconv.Atoi(match[1])
+			h, errH := strconv.Atoi(match[2])
+			x, errX := strconv.Atoi(match[3])
+			y, errY := strconv.Atoi(match[4])
+			if errW == nil && errH == nil && errX == nil && errY == nil {
+				a.recordAppWinGeometry(serial, identity, pkg, sessionMode, w, h, x, y, true)
+			}
+		} else if match := windowMovedEvent.FindStringSubmatch(line); len(match) == 3 {
+			x, errX := strconv.Atoi(match[1])
+			y, errY := strconv.Atoi(match[2])
+			if errX == nil && errY == nil {
+				a.recordAppWinGeometry(serial, identity, pkg, sessionMode, 0, 0, x, y, false)
+			}
+		}
+	}
 	if nativeAlphaPresented {
 		if err := a.profiles.recordNativeAlphaPresented(identity, pkg, name); err != nil {
 			bridge.DebugLog("[native-alpha] 无法保存显示成功记录: %v", err)
@@ -1147,6 +1184,11 @@ func vdParamsToBridge(p AppWinModeParams, phys devPhys, native string) bridge.Vd
 	if dpi <= 0 {
 		dpi = calcVdDpi(phys, w, h)
 	}
+	winPosSet := p.WindowPosSet && windowPosValid(p.WindowX, p.WindowY) && windowPosVisible(p.WindowX, p.WindowY, w, h)
+	winX, winY := 0, 0
+	if winPosSet {
+		winX, winY = p.WindowX, p.WindowY
+	}
 	return bridge.VdModeParams{
 		Size:                  size,
 		FollowMainOrientation: p.RatioW <= 0 || p.RatioH <= 0,
@@ -1161,6 +1203,89 @@ func vdParamsToBridge(p AppWinModeParams, phys devPhys, native string) bridge.Vd
 		Audio:                 p.EffectiveAppWinAudio(),
 		LockFps:               p.LockFps,
 		LockBitrate:           p.LockBitrate,
+		WindowX:               winX,
+		WindowY:               winY,
+		WindowPosSet:          winPosSet,
+	}
+}
+
+func windowPosValid(x, y int) bool {
+	return x >= -32767 && x <= 32767 && y >= -32767 && y <= 32767
+}
+
+func reduceAspectRatio(w, h int) (int, int) {
+	if w <= 0 || h <= 0 {
+		return 0, 0
+	}
+	a, b := w, h
+	for b != 0 {
+		a, b = b, a%b
+	}
+	rw, rh := w/a, h/a
+	if rw > 10000 || rh > 10000 {
+		scale := float64(10000) / float64(max(rw, rh))
+		rw = max(1, int(math.Round(float64(rw)*scale)))
+		rh = max(1, int(math.Round(float64(rh)*scale)))
+	}
+	return rw, rh
+}
+
+// recordAppWinGeometry 将应用窗口拖动后的新分辨率、画面比例和屏幕位置回写到
+// 对应设备、应用及当前连接情景（有线/无线独立）的档案中。
+func (a *App) recordAppWinGeometry(serial, identity, pkg, mode string, w, h, x, y int, hasSize bool) {
+	if pkg == "" {
+		return
+	}
+	if hasSize && (w <= 0 || h <= 0) {
+		return
+	}
+	posOK := windowPosValid(x, y)
+	if !hasSize && !posOK {
+		return
+	}
+	if mode != "wifi" {
+		mode = "usb"
+	}
+	if identity == "" {
+		identity = a.appListKeyFor(serial)
+	}
+	if identity == "" {
+		return
+	}
+	def := a.appWinDefaults(identity)
+	var savedSize string
+	var savedRW, savedRH int
+	if err := a.profiles.updateAppParams(identity, pkg, func(ap AppWinParams) AppWinParams {
+		target, modeDef := &ap.Usb, def.Usb
+		if mode == "wifi" {
+			target, modeDef = &ap.Wifi, def.Wifi
+		}
+		cur := normalizeAppWinMode(*target, modeDef)
+		if hasSize {
+			longEdge := max(w, h)
+			rw, rh := reduceAspectRatio(w, h)
+			cur.Size = strconv.Itoa(longEdge)
+			cur.RatioW = rw
+			cur.RatioH = rh
+			savedSize, savedRW, savedRH = cur.Size, rw, rh
+		}
+		if posOK {
+			cur.WindowX = x
+			cur.WindowY = y
+			cur.WindowPosSet = true
+		}
+		*target = compactAppWinMode(cur, modeDef)
+		return ap
+	}); err != nil {
+		bridge.DebugLog("[appwin] 窗口几何回写失败 identity=%s pkg=%s mode=%s: %v", identity, pkg, mode, err)
+		return
+	}
+	if hasSize {
+		bridge.DebugLog("[appwin] 窗口缩放已入档 identity=%s pkg=%s mode=%s size=%s ratio=%dx%d pos=(%d,%d)",
+			identity, pkg, mode, savedSize, savedRW, savedRH, x, y)
+	} else {
+		bridge.DebugLog("[appwin] 窗口位置已入档 identity=%s pkg=%s mode=%s pos=(%d,%d)",
+			identity, pkg, mode, x, y)
 	}
 }
 
@@ -1440,6 +1565,9 @@ func (a *App) SaveAppWinParams(serial, pkg, payload string) error {
 		if in.PerspectiveColorKey != nil {
 			np.PerspectiveColorKey = *in.PerspectiveColorKey
 		}
+		np.WindowX = previous.WindowX
+		np.WindowY = previous.WindowY
+		np.WindowPosSet = previous.WindowPosSet
 	}
 	if in.Mode == "usb" {
 		ap.Usb = np

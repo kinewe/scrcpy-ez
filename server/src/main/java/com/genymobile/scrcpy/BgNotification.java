@@ -109,6 +109,7 @@ public final class BgNotification {
 
     private volatile boolean stopped;
     private volatile boolean stopRequested;
+    private volatile boolean suspended;
     private volatile Thread readerThread;
     private volatile java.lang.Process logcatProcess;
     private volatile long lastPostWallMs;
@@ -356,6 +357,7 @@ public final class BgNotification {
      */
     public void stop() {
         stopped = true;
+        suspended = false;
         destroyLogcat();
         Thread thread = readerThread;
         if (thread != null) {
@@ -366,6 +368,44 @@ public final class BgNotification {
             nm.cancel(notificationId);
         } catch (Throwable t) {
             Ln.w("Cancel notification failed: " + t);
+        }
+    }
+
+    /** 心跳超时（如电脑休眠/无线假死）时暂时撤下常驻通知并暂停自动重发。 */
+    public void suspend() {
+        if (stopped || stopRequested || suspended) {
+            return;
+        }
+        suspended = true;
+        try {
+            nm.cancel(notificationId);
+        } catch (Throwable t) {
+            Ln.w("Suspend notification cancel failed: " + t);
+        }
+    }
+
+    /** 若假死链路恢复收到心跳，重新恢复常驻通知。 */
+    public void resume() {
+        if (stopped || stopRequested || !suspended) {
+            return;
+        }
+        suspended = false;
+        safeRepost();
+    }
+
+    /** 供独立 CleanUp 进程在 Server 异常死亡（SIGHUP/SIGKILL/拔线）时兜底撤下滞留通知。 */
+    public static void cancelNotification() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return;
+        }
+        try {
+            Context context = FakeContext.get();
+            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(notificationId());
+            }
+        } catch (Throwable t) {
+            Ln.w("Cleanup cancel notification failed: " + t);
         }
     }
 
@@ -448,6 +488,9 @@ public final class BgNotification {
                 Ln.w("Stop callback failed: " + t);
             }
         } else {
+            if (suspended) {
+                return;
+            }
             // notification_canceled：用户划掉 / 其它会话退出撤销 → 重新发出，保持"划不掉"语义。
             // v2.1.75：固定通知 id 后本分支还承担「幸存者持有」语义——别的会话退出撤销通知时，
             // 本会话（仍存活）必须把通知抢回来；若直接重发命中防抖窗口，改为延迟补发
@@ -468,9 +511,9 @@ public final class BgNotification {
         }
     }
 
-    /** 重发通知（直接调用与延迟补发共用）；已停止（stopped/stopRequested）时不再重发。 */
+    /** 重发通知（直接调用与延迟补发共用）；已停止（stopped/stopRequested/suspended）时不再重发。 */
     private void safeRepost() {
-        if (stopped || stopRequested) {
+        if (stopped || stopRequested || suspended) {
             return;
         }
         try {

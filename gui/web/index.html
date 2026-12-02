@@ -3,11 +3,18 @@
 <head>
 <meta charset="UTF-8">
 <title>scrcpy-ez</title>
+<script>
+window.ezAppearanceBoot = [/*__APPEARANCE__*/][0] || {schema: 1, mode: 'light', active: '', skins: []};
+document.documentElement.dataset.theme = window.ezAppearanceBoot.mode === 'dark' ||
+  (window.ezAppearanceBoot.mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+document.documentElement.dataset.palette = window.ezAppearanceBoot.palette || '';
+</script>
 <style>
 /*__CSS__*/
 </style>
 </head>
 <body>
+<div id="appearance-wallpaper" aria-hidden="true"><img alt="" draggable="false"><span></span></div>
 
 <!-- ================= 顶部共享栏（设备/窗口总览两页共用；常驻，tabs 支持拖拽换位） ================= -->
 <div id="top-chrome">
@@ -15,9 +22,28 @@
     <div class="title" id="win-title">scrcpy-ez</div>
     <button class="ver" id="app-ver" type="button" title="检查更新">v0.1</button>
     <div class="spacer"></div>
-    <div class="iconbtn" title="刷新" id="btn-refresh">↻</div>
-    <div class="iconbtn" title="设置" aria-label="设置" id="btn-settings">⚙</div>
-    <div class="iconbtn" title="指引" aria-label="指引" id="btn-guide">💡</div>
+    <button class="iconbtn appearance-trigger" id="appearance-open" type="button" aria-label="主题" aria-haspopup="dialog" aria-controls="appearance-panel">
+      <span class="appearance-swatch" aria-hidden="true"></span>
+    </button>
+    <button class="iconbtn iconbtn-refresh" id="btn-refresh" type="button" aria-label="刷新">
+      <svg class="toolbar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.7"/>
+        <path d="M20 4.5v4.2h-4.2"/>
+      </svg>
+    </button>
+    <button class="iconbtn iconbtn-settings" id="btn-settings" type="button" aria-label="设置">
+      <svg class="toolbar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path class="toolbar-fill" d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
+        <circle cx="12" cy="12" r="3"/>
+      </svg>
+    </button>
+    <button class="iconbtn iconbtn-guide" id="btn-guide" type="button" aria-label="指引">
+      <svg class="toolbar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path class="guide-bulb" d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/>
+        <path d="M9 18h6"/>
+        <path d="M10 22h4"/>
+      </svg>
+    </button>
   </div>
 
   <div class="tabs">
@@ -410,9 +436,23 @@
     <div class="set-row">
       <div class="set-main">
         <div class="set-title" id="set-auto-blackout-label">主投屏成功后自动黑屏</div>
-        <div class="set-note">手机解锁且投屏画面出现后关闭实体屏发光。Ctrl+H 可恢复亮度，修改后重新主投屏生效</div>
+        <div class="set-note">主投屏画面出现后自动黑屏，Ctrl+H 可切换恢复，修改后重新主投屏生效</div>
       </div>
-      <div class="switch" id="set-auto-blackout" role="switch" tabindex="0" aria-labelledby="set-auto-blackout-label" aria-checked="true"><span class="knob"></span></div>
+      <div class="switch" id="set-auto-blackout" role="switch" tabindex="0" aria-labelledby="set-auto-blackout-label" aria-controls="set-auto-blackout-details" aria-checked="true"><span class="knob"></span></div>
+    </div>
+    <div class="settings-disclosure" id="set-auto-blackout-details">
+      <div class="settings-disclosure-clip">
+        <div class="setting-child smoothing-details">
+          <div class="smoothing-options">
+            <span class="setting-child-title">黑屏方式</span>
+            <div class="smoothing-frames" role="group" aria-label="主投屏自动黑屏方式">
+              <button id="set-blackout-backlight" type="button" aria-pressed="true">背光归零</button>
+              <button id="set-blackout-power" type="button" aria-pressed="false">关闭屏幕</button>
+            </div>
+          </div>
+          <div class="set-note smoothing-help">背光归零仅关闭实体屏发光，保留高刷输出（未生效时会弹窗提示）；关闭屏幕直接关屏更彻底省电，高刷设备主投屏可能降至约 60fps</div>
+        </div>
+      </div>
     </div>
     <div class="set-row">
       <div class="set-main">
@@ -457,6 +497,79 @@
   </div>
 </div>
 
+<dialog class="modal-card" id="appearance-panel" aria-labelledby="appearance-panel-title">
+  <div class="modal-head"><b id="appearance-panel-title">主题</b><button class="btn ghost tiny" id="appearance-panel-close" type="button">关闭</button></div>
+  <div class="theme-grid" role="group" aria-label="预设主题">
+    <button class="theme-option" type="button" data-theme-mode="light" aria-pressed="false">
+      <span class="theme-sample" data-sample="light" aria-hidden="true"></span><span>白瓷</span><i class="theme-check" aria-hidden="true"></i>
+    </button>
+    <button class="theme-option" type="button" data-theme-mode="light" data-theme-palette="mist" aria-pressed="false">
+      <span class="theme-sample" data-sample="mist" aria-hidden="true"></span><span>雾蓝</span><i class="theme-check" aria-hidden="true"></i>
+    </button>
+    <button class="theme-option" type="button" data-theme-mode="light" data-theme-palette="sand" aria-pressed="false">
+      <span class="theme-sample" data-sample="sand" aria-hidden="true"></span><span>暖砂</span><i class="theme-check" aria-hidden="true"></i>
+    </button>
+    <button class="theme-option" type="button" data-theme-mode="dark" aria-pressed="false">
+      <span class="theme-sample" data-sample="dark" aria-hidden="true"></span><span>石墨</span><i class="theme-check" aria-hidden="true"></i>
+    </button>
+    <button class="theme-option" type="button" data-theme-mode="dark" data-theme-palette="pine" aria-pressed="false">
+      <span class="theme-sample" data-sample="pine" aria-hidden="true"></span><span>松林</span><i class="theme-check" aria-hidden="true"></i>
+    </button>
+    <button class="theme-option" type="button" data-theme-mode="dark" data-theme-palette="dusk" aria-pressed="false">
+      <span class="theme-sample" data-sample="dusk" aria-hidden="true"></span><span>暮紫</span><i class="theme-check" aria-hidden="true"></i>
+    </button>
+  </div>
+  <button class="theme-option theme-system" type="button" data-theme-mode="system" aria-pressed="false">
+    <span class="theme-system-icon" aria-hidden="true"></span><span>跟随系统</span><i class="theme-check" aria-hidden="true"></i>
+  </button>
+  <div class="set-row appearance-row" id="appearance-skin-tools" hidden>
+    <label class="set-title" for="appearance-skin">皮肤</label>
+    <select id="appearance-skin"><option value="">经典</option></select>
+    <button class="btn ghost tiny" type="button" id="appearance-edit">编辑</button>
+    <button class="btn ghost tiny" type="button" id="appearance-add">新建皮肤</button>
+  </div>
+  <div class="set-note appearance-status" id="appearance-status" role="status"></div>
+</dialog>
+<dialog class="modal-card appearance-editor" id="appearance-editor" aria-labelledby="appearance-editor-title">
+  <div class="modal-head"><b id="appearance-editor-title">编辑皮肤</b><button class="btn ghost tiny" id="appearance-close" type="button">关闭</button></div>
+  <div class="appearance-editor-body">
+    <label class="appearance-field">名称<input id="appearance-name" type="text" maxlength="32" autocomplete="off"></label>
+    <div class="appearance-row">
+      <label for="appearance-slot">预览与编辑</label>
+      <select id="appearance-slot"><option value="light">浅色图片</option><option value="dark">深色图片</option></select>
+      <select id="appearance-scene" aria-label="预览场景"><option value="devices">设备列表</option><option value="apps">应用选择</option><option value="settings">设置弹窗</option><option value="crop">只看图片</option></select>
+    </div>
+    <div class="appearance-row">
+      <input type="file" id="appearance-file" aria-label="选择皮肤图片" accept="image/jpeg,image/png,image/webp">
+      <button class="btn ghost tiny" id="appearance-remove-image" type="button">移除图片</button>
+      <button class="btn ghost tiny" id="appearance-wide" type="button" aria-pressed="false">宽窗口</button>
+    </div>
+    <div class="appearance-preview" id="appearance-preview" aria-label="背景构图预览，可拖动或使用方向键调整图片" tabindex="0">
+      <img id="appearance-preview-image" alt="" draggable="false"><i aria-hidden="true"></i>
+      <div class="appearance-preview-content" id="appearance-preview-content" aria-hidden="true"></div>
+    </div>
+    <div class="appearance-row">
+      <label for="appearance-fit">图片布局</label><select id="appearance-fit"><option value="cover">填满窗口</option><option value="contain">完整显示</option></select>
+      <button class="btn ghost tiny" type="button" id="appearance-rotate">旋转 90°</button>
+      <button class="btn ghost tiny" type="button" id="appearance-center">重新居中</button>
+    </div>
+    <label class="appearance-field">缩放<input id="appearance-zoom" type="range" min="100" max="300" step="1" value="100"><output id="appearance-zoom-value">100%</output></label>
+    <div class="appearance-controls">
+      <label class="appearance-field">材质<select id="appearance-material"><option value="solid">实色</option><option value="translucent">轻透</option><option value="glass">毛玻璃</option></select></label>
+      <label class="appearance-field">强调色<input id="appearance-accent" type="color" value="#43a884"></label>
+      <label class="appearance-field">图片亮度<input id="appearance-brightness" type="range" min="60" max="120" value="100"><output id="appearance-brightness-value">100%</output></label>
+      <label class="appearance-field">蒙层浓度<input id="appearance-shade" type="range" min="0" max="65" value="18"><output id="appearance-shade-value">18%</output></label>
+      <label class="appearance-field" id="appearance-blur-row">模糊强度<input id="appearance-blur" type="range" min="4" max="20" value="14"><output id="appearance-blur-value">14 px</output></label>
+    </div>
+    <div class="appearance-status set-note" id="appearance-editor-status" role="status"></div>
+  </div>
+  <div class="appearance-footer">
+    <button class="btn danger tiny" id="appearance-delete" type="button">删除皮肤</button>
+    <span class="spacer"></span>
+    <button class="btn ghost tiny" id="appearance-copy" type="button">复制</button>
+    <button class="btn primary tiny" id="appearance-save" type="button">保存并应用</button>
+  </div>
+</dialog>
 <!-- ================= 应用窗口设置浮窗（画面 / 声音 / 功能 三页签；每应用有线/无线两套） ================= -->
 <div class="modal-mask" id="appset-modal" style="display:none">
   <div class="modal-card param-card" id="appset-card">
@@ -606,6 +719,15 @@
     <p id="camera-permission-device"></p>
     <p id="camera-permission-message" style="white-space:pre-line"></p>
     <div class="param-foot"><button type="button" class="btn primary" id="camera-permission-ok">知道了</button></div>
+  </div>
+</div>
+<div class="modal-mask" id="blackout-notice-modal" style="display:none">
+  <div class="modal-card app-launch-card blackout-notice-card" role="dialog" aria-modal="true" aria-labelledby="blackout-notice-title" aria-describedby="blackout-notice-message blackout-notice-warning">
+    <div class="modal-head"><b id="blackout-notice-title">未进入背光归零黑屏</b><button type="button" class="modal-close" id="blackout-notice-close" aria-label="关闭提示">✕</button></div>
+    <p id="blackout-notice-device"></p>
+    <p id="blackout-notice-message" style="white-space:pre-line"></p>
+    <p class="app-launch-warning" id="blackout-notice-warning">注意：改用直接「关闭屏幕」会关闭实体屏显示输出，可能导致主投屏明显降帧</p>
+    <div class="param-foot"><button type="button" class="btn ghost" id="blackout-notice-ok">知道了</button><button type="button" class="btn primary" id="blackout-notice-switch">改用「关闭屏幕」</button></div>
   </div>
 </div>
 <div class="modal-mask" id="guide-modal" style="display:none">

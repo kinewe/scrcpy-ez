@@ -247,9 +247,80 @@ func ezHwndNow() (uintptr, string) {
 
 // BringCastToFront 二段式浮前（v6 稳健版）：scrcpy 主窗激活拉前 + ez 顶回。
 // 立即返回（内部 goroutine）：延时/重试不阻塞 webview UI 线程；
+// BringCastToFront：点击设备会话标签 → 把对应投屏窗口提到前面。
 // 找不到进程/窗口不算错误（只记日志）；同会话新一轮点击取消上一轮重试（幂等）。
 func BringCastToFront(serials []string) error {
 	return bringFrontRequest(serials, "")
+}
+
+// FindMainCastWindowHWND 查找指定主投屏会话的可见 scrcpy.exe 主窗 HWND（排除虚拟屏）。
+// 供主投屏浮层提示居中贴合到对应主投屏窗口；找不到返回 0。
+func FindMainCastWindowHWND(ctx context.Context, serials []string) uintptr {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	const (
+		maxAttempts = 4
+		retryDelay  = 250 * time.Millisecond
+	)
+	var procs []scrcpyProc
+	haveProcs := false
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return 0
+		}
+		if !haveProcs {
+			var err error
+			procs, err = listScrcpyProcsCached(ctx, attempt > 0)
+			if err == nil {
+				haveProcs = true
+			}
+		}
+		if haveProcs {
+			cands := bringToFrontCandidates(procs, serials)
+			if len(cands) == 0 {
+				haveProcs = false
+			} else {
+				pids := make(map[int]bool, len(cands))
+				for _, p := range cands {
+					if h, err := openInventoryProcess(p); err == nil {
+						pids[p.pid] = true
+						windows.CloseHandle(h)
+					}
+				}
+				var wins []frontWin
+				procEnumWindowsFront.Call(syscall.NewCallback(func(hwnd syscall.Handle, _ uintptr) uintptr {
+					var pid uint32
+					procGetWindowThreadPID.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&pid)))
+					if pids[int(pid)] {
+						wins = append(wins, frontWin{hwnd: hwnd, pid: int(pid)})
+					}
+					return 1
+				}), 0)
+				infos := make([]frontWinInfo, 0, len(wins))
+				for _, w := range wins {
+					infos = append(infos, winInfo(w))
+				}
+				sel := selectFrontMainWin(infos)
+				if sel.ok && !sel.fallback {
+					return sel.main.hwnd
+				}
+				if len(wins) == 0 {
+					haveProcs = false
+				}
+			}
+		}
+		if attempt < maxAttempts-1 {
+			timer := time.NewTimer(retryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return 0
+			case <-timer.C:
+			}
+		}
+	}
+	return 0
 }
 
 // BringAppWinToFront：点击应用卡片 → 把对应应用窗口（虚拟屏）提到前面
@@ -478,6 +549,36 @@ func SetClientWheelSwipe(pid, percent int, horizontal bool) error {
 		}
 	}
 	return errors.New("滚轮设置已保存，重新打开投屏后生效")
+}
+
+// EnableMainCastDisplayPowerBlackout 仅对当前运行中的主投屏窗口立即切为「关闭屏幕」策略并关屏，
+// 不修改全局设置，也不重启投屏会话。
+func EnableMainCastDisplayPowerBlackout(hwnd uintptr, serials []string) error {
+	target := hwnd
+	if target == 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		target = FindMainCastWindowHWND(ctx, serials)
+		cancel()
+	} else if r, _, _ := procIsWindowVisibleFront.Call(target); r == 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		target = FindMainCastWindowHWND(ctx, serials)
+		cancel()
+	}
+	if target == 0 {
+		return errors.New("未找到当前主投屏窗口")
+	}
+	name := syscall.StringToUTF16Ptr("scrcpy-ez.DisplayPowerBlackout")
+	message, _, _ := procRegisterClientMessage.Call(uintptr(unsafe.Pointer(name)))
+	if message != 0 {
+		var handled uintptr
+		const abortIfHung = 0x0002
+		ok, _, _ := procSendClientMessage.Call(target, message, 0, 0,
+			abortIfHung, 500, uintptr(unsafe.Pointer(&handled)))
+		if ok != 0 && handled == 1 {
+			return nil
+		}
+	}
+	return errors.New("当前主投屏窗口未响应，可按 Alt+O 手动关闭屏幕")
 }
 
 func raiseFrontWindowWithFocus(sel frontWinInfo, restoreEZ bool) {

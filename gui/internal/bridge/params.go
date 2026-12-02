@@ -61,6 +61,7 @@ type CastParams struct {
 	KeepDeviceAwake      bool
 	KeepDeviceAwakeSet   bool
 	AutoBlackoutMainCast bool
+	AutoBlackoutMode     string
 	VideoSmoothing       bool
 	VideoSmoothingSet    bool
 	VideoSmoothingFrames int
@@ -86,6 +87,9 @@ type CastParams struct {
 	VdNoDecor            bool   // SCEZ_VD_NO_DECOR=1 → --no-vd-system-decorations
 	VdKeepContent        bool   // SCEZ_VD_KEEP_CONTENT=1 → --no-vd-destroy-content
 	VdAudio              string // SCEZ_VD_AUDIO：声音档位单套回退（v2.1.78；phone/pc/both，空=不注入）
+	VdWindowX            int    // SCEZ_VD_WIN_X：虚拟屏窗口 X（仅 VdWindowPosSet=true 注入）
+	VdWindowY            int    // SCEZ_VD_WIN_Y：虚拟屏窗口 Y（仅 VdWindowPosSet=true 注入）
+	VdWindowPosSet       bool   // 是否注入单套回退窗口位置
 	StartApp             string // SCEZ_START_APP：启动应用包名（调用方带 "+" 前缀=先强停再启动）
 	WheelSwipePercent    int    // Negative reverses swipes. Zero keeps native wheel input.
 	WheelSwipeHorizontal bool   // Convert vertical wheel ticks to horizontal touch swipes.
@@ -120,8 +124,11 @@ type VdModeParams struct {
 	Audio                 string // SCEZ_VD_AUDIO_*=值（v2.1.78 三档滑条：phone→--no-audio / both→--audio-dup；空=不加参数）
 	// LockFps/LockBitrate ABR 锁定（v2.1.80 窗口设置「锁定」）：注入
 	// SCEZ_VD_LOCK_FPS_*/SCEZ_VD_LOCK_BITRATE_*=1 → bat 追加 --abr-lock-*。
-	LockFps     bool
-	LockBitrate bool
+	LockFps      bool
+	LockBitrate  bool
+	WindowX      int  // SCEZ_VD_WIN_X_*（仅 WindowPosSet=true 注入）
+	WindowY      int  // SCEZ_VD_WIN_Y_*（仅 WindowPosSet=true 注入）
+	WindowPosSet bool // 是否注入该模式记忆的窗口位置
 }
 
 // castEnv 组装注入给 bat 的环境变量表（GUI→bat→scrcpy.exe 的整条注入链）。
@@ -221,6 +228,11 @@ func castEnv(params CastParams, watchTag string) []string {
 	}
 	if params.AutoBlackoutMainCast {
 		env = append(env, "SCEZ_AUTO_BLACKOUT_MAIN_CAST=1")
+		mode := "backlight"
+		if params.AutoBlackoutMode == "display_power" {
+			mode = "display_power"
+		}
+		env = append(env, "SCEZ_AUTO_BLACKOUT_MODE="+mode)
 	} else {
 		env = append(env, "SCEZ_AUTO_BLACKOUT_MAIN_CAST=0")
 	}
@@ -291,6 +303,10 @@ func castEnv(params CastParams, watchTag string) []string {
 	}
 	if params.VdAudio != "" {
 		env = append(env, "SCEZ_VD_AUDIO="+params.VdAudio)
+	}
+	if params.VdWindowPosSet {
+		env = append(env, fmt.Sprintf("SCEZ_VD_WIN_X=%d", params.VdWindowX))
+		env = append(env, fmt.Sprintf("SCEZ_VD_WIN_Y=%d", params.VdWindowY))
 	}
 	if params.StartApp != "" {
 		env = append(env, "SCEZ_START_APP="+params.StartApp)
@@ -391,6 +407,10 @@ func vdModeEnv(env []string, suffix string, p VdModeParams) []string {
 	}
 	if p.LockBitrate {
 		env = append(env, "SCEZ_VD_LOCK_BITRATE"+suffix+"=1")
+	}
+	if p.WindowPosSet {
+		env = append(env, fmt.Sprintf("SCEZ_VD_WIN_X%s=%d", suffix, p.WindowX))
+		env = append(env, fmt.Sprintf("SCEZ_VD_WIN_Y%s=%d", suffix, p.WindowY))
 	}
 	return env
 }

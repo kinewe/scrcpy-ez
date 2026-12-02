@@ -844,7 +844,7 @@ func TestSaveProfileAndRestartInjectsParams(t *testing.T) {
 		Wifi: bridge.ModeParams{Audio: "pc", VCodec: "h264", ACodec: "opus"},
 		// 设置面板开关 A：GUI 会话总是显式注入参数控件启动可见性（默认=显示）
 		OverlayVisible: true, OverlayVisibleSet: true,
-		KeepDeviceAwake: true, KeepDeviceAwakeSet: true, AutoBlackoutMainCast: true,
+		KeepDeviceAwake: true, KeepDeviceAwakeSet: true, AutoBlackoutMainCast: true, AutoBlackoutMode: AutoBlackoutModeBacklight,
 		VideoSmoothingSet: true, VideoSmoothingFrames: 2, WheelSwipePercent: 100, WheelSwipeHorizontal: true,
 	}
 	// 两次 Start 的 goroutine 调度顺序不定：重启那一次必须带该模式覆盖参数
@@ -894,7 +894,7 @@ func TestStartCastAppliesSavedProfile(t *testing.T) {
 		WinTitle: "X - 主投屏",
 		// 设置面板开关 A：GUI 会话总是显式注入参数控件启动可见性（默认=显示）
 		OverlayVisible: true, OverlayVisibleSet: true,
-		KeepDeviceAwake: true, KeepDeviceAwakeSet: true, AutoBlackoutMainCast: true,
+		KeepDeviceAwake: true, KeepDeviceAwakeSet: true, AutoBlackoutMainCast: true, AutoBlackoutMode: AutoBlackoutModeBacklight,
 		VideoSmoothingSet: true, VideoSmoothingFrames: 2,
 	}
 	if got != want {
@@ -919,7 +919,7 @@ func TestStartCastAppliesSavedProfile(t *testing.T) {
 		WinTitle: "W - 主投屏",
 		// 设置面板开关 A：GUI 会话总是显式注入参数控件启动可见性（默认=显示）
 		OverlayVisible: true, OverlayVisibleSet: true,
-		KeepDeviceAwake: true, KeepDeviceAwakeSet: true, AutoBlackoutMainCast: true,
+		KeepDeviceAwake: true, KeepDeviceAwakeSet: true, AutoBlackoutMainCast: true, AutoBlackoutMode: AutoBlackoutModeBacklight,
 		VideoSmoothingSet: true, VideoSmoothingFrames: 2,
 	}
 	if got2 != want2 {

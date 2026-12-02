@@ -34,19 +34,19 @@ class Element {
   focus() { document.activeElement=this; }
   setSelectionRange(start,end,direction) { this.selectionStart=start;this.selectionEnd=end;this.selectionDirection=direction; }
   addEventListener(name,fn) { this.events[name]=fn; }
-  setAttribute(name,value) { (this.attributes=this.attributes||{})[name]=value; }
+  setAttribute(name,value) { (this.attributes=this.attributes||{})[name]=value; if (name==='class') this.className=value; }
   getAttribute(name) { return (this.attributes||{})[name]; }
   closest(selector) { if(this.classList.contains(selector.slice(1))) return this; return this.parentNode ? this.parentNode.closest(selector) : null; }
   querySelectorAll(selector) { const out=[]; for(const c of this.children) {if(c.classList.contains(selector.slice(1)))out.push(c); out.push(...c.querySelectorAll(selector));} return out; }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
 }
 const nodes={};
-const document={activeElement:null,getElementById: id => nodes[id] || (nodes[id]=new Element('div')), createElement: tag => new Element(tag),createTextNode: txt => Object.assign(new Element('text'),{textContent:txt}),querySelectorAll: s => nodes['device-list'].querySelectorAll(s.split(' ').pop())};
+const document={activeElement:null,getElementById: id => nodes[id] || (nodes[id]=new Element('div')), createElement: tag => new Element(tag),createElementNS: (_,tag) => new Element(tag),createTextNode: txt => Object.assign(new Element('text'),{textContent:txt}),querySelectorAll: s => nodes['device-list'].querySelectorAll(s.split(' ').pop())};
 const scope={document,Date,setTimeout:()=>0,clearTimeout:()=>{},batchMode:false,renameMode:false,batchSel:{},renameDraft:{},batchDeviceKeys:{},lastState:null,appBarLeaving:{},renderedBars:{},deletingKeys:{},devOrder:[],appWins:{},openAppCards:{},fieldSticky:{},settingsState:{notificationDefault:false},notificationSaving:false,appWinNotificationView:false,notificationDraft:null,
   AppWinBar:require('./appwin_bar'),SessionMap:require('./session_map'),DragOrder:require('./drag_order'),SCEZScanIcon:require('./scan_icon'),
   sweepDeletingKeys:()=>{},saveOrderBackend:()=>{},scheduleAppBarRefresh:()=>{},profileKeysFor:()=>[],deviceIdentityOf:()=>'',openDeleteBubble:()=>{},startCast:()=>{},switchView:()=>{},openAppWin:()=>{},activateSession:()=>{},switchToDeviceAppWin:()=>{},stopAllAppWins:()=>{},refreshNow:()=>{},StopCast:()=>Promise.resolve(),toast:()=>{},beginScanButtonRegistration:()=>{},registerScanButton:()=>{},markPointerHover:()=>{},scanAnimationSync:()=>{},toggleBatchSelect: (key,st)=>{scope.batchSel[key]=!scope.batchSel[key];scope.renderDevices(st);}};
 vm.createContext(scope);
-for(const name of ['devKey','devDisplayName','el','vtSafeName','fmtSub','stickyKey','stickyFill','batchSelectedDevices','syncBatchUI','collectRenameObj','reconcileBatchDeviceKeys','collectRenameCards','commitDeviceCards','notificationPolicyFor','notificationDetailFor','renderDevices']) {
+for(const name of ['devKey','devDisplayName','el','vtSafeName','fmtSub','stickyKey','stickyFill','batchSelectedDevices','syncBatchUI','collectRenameObj','reconcileBatchDeviceKeys','collectRenameCards','commitDeviceCards','notificationPolicyFor','notificationDetailFor','renderBatteryBadge','renderDevices']) {
   const start=source.indexOf('  function '+name+'('); assert.ok(start>=0,name);
   const lineEnd=source.indexOf('\n',start);
   const line=source.slice(start,lineEnd);
@@ -56,8 +56,32 @@ for(const name of ['devKey','devDisplayName','el','vtSafeName','fmtSub','stickyK
 const addr='192.0.2.11:5555';
 const pending={serial:addr,identity:'pending:'+addr,identityEpoch:1,state:'device',connType:'wifi',name:'Xiaomi Pad 8 Pro',wirelessIP:addr,wirelessRes:'1920x1280',fps:120,battery:83};
 const phone={serial:'192.0.2.12:5555',identity:'device:PHONE',identityEpoch:2,state:'device',connType:'wifi',name:'Xiaomi Pad 8 Pro',stableSerial:'PHONE',wirelessIP:'192.0.2.12:5555',wirelessRes:'1920x864',fps:60,wechatScan:true};
-function render(devices) {scope.lastState={adbOK:true,devices,sessions:[],profiles:[],devOrder:[]};scope.renderDevices(scope.lastState);return nodes['device-list'].children;}
+function render(devices, sessions = []) {scope.lastState={adbOK:true,devices,sessions,profiles:[],devOrder:[]};scope.renderDevices(scope.lastState);return nodes['device-list'].children;}
 assert.equal(render([pending,phone]).length,2,'ordinary cards');
+const slowBolt = render([{...pending, charging:'slow'},phone])[0].querySelector('.bat-bolt');
+assert.equal(slowBolt.className,'bat-bolt');
+assert.ok(slowBolt.closest('.bat-slow'),'slow charging uses the breathing style');
+document.timeline = {currentTime:4200};
+const fastBattery = render([{...pending, battery:84, charging:'fast', chargingWatts:67},phone])[0].querySelector('.bat');
+assert.equal(fastBattery.textContent,'84%');
+const fastBolt = fastBattery.querySelector('.bat-bolt-fast');
+assert.notEqual(fastBolt.children[0].getAttribute('d'),slowBolt.children[0].getAttribute('d'));
+assert.equal(fastBolt.getAttribute('viewBox'),'0 0 24 24');
+assert.equal(fastBattery.querySelector('.bat-watts').textContent,'67W');
+assert.equal(fastBattery.getAttribute('aria-label'),'电量 84%，快充 · 充电等级 67 W');
+assert.equal(fastBattery.title,'','charging badge suppresses inherited card tooltips');
+assert.ok(fastBattery.classList.contains('bat-fast'));
+assert.equal(fastBattery.style.animationDelay,'-200ms');
+document.timeline.currentTime += 700;
+assert.equal(render([{...pending, charging:'fast'},phone])[0].querySelector('.bat').style.animationDelay,'-900ms','card rebuild advances the sweep phase');
+assert.equal(render([{...pending, charging:'slow'},phone])[0].querySelector('.bat').style.animationDelay,'-1700ms');
+const pausedBattery = render([{...pending, charging:'fast', chargingWatts:67, chargingPaused:true},phone])[0].querySelector('.bat');
+assert.ok(pausedBattery.querySelector('.bat-bolt-fast'));
+assert.ok(pausedBattery.classList.contains('bat-paused'));
+assert.equal(pausedBattery.getAttribute('aria-label'),'电量 83%，快充 · 暂停补电 · 充电等级 67 W');
+assert.ok(render([{...pending, charging:'fast'},phone])[0].querySelector('.bat-bolt-fast'));
+assert.equal(render([{...pending, charging:'none'},phone])[0].querySelector('.bat-bolt'),null,'unplug removes the icon at the same battery level');
+assert.equal(render([{...pending, state:'offline', charging:'fast'},phone])[0].querySelector('.bat-bolt'),null);
 assert.equal(nodes['device-list'].querySelectorAll('.dev-notification-detail').length,0,'normal cards must hide notification details');
 assert.equal(scope.fmtSub({serial:'USB_A',state:'device',connType:'usb',res:'3200x2136',fps:120}), 'USB_A · 3200x2136','wired subtitle keeps short serial + resolution, drops USB label and FPS');
 assert.equal(scope.fmtSub(phone), '192.0.2.12:5555 · 1920x864','wireless subtitle keeps IP + resolution, drops 无线 label and FPS');
@@ -148,7 +172,7 @@ assert.ok(warmAppButton && !warmAppButton.disabled,'another device with a cache 
 const scanButton=initialCards[1].children.find(c=>c.classList.contains('scan-btn'));
 assert.ok(scanButton,'scan icon button exists');
 assert.ok(!scanButton.textContent,'scan entry uses an icon, not text');
-assert.equal(scanButton.title,'微信扫一扫','scan icon keeps the hover title');
+assert.equal(scanButton.title,'','scan icon suppresses inherited card tooltips');
 assert.equal(scanButton.getAttribute('aria-label'),'微信扫一扫','scan icon keeps its accessible name');
 assert.equal(scanButton.dataset.role,'scan','scan button carries the pointer-tracked role');
 assert.ok(scanButton.innerHTML.includes('scan-ico'),'scan button carries the scan-frame icon markup');
@@ -168,6 +192,14 @@ const tlsPhone=Object.assign({},phone,{serial:'192.0.2.12:43371',wirelessIP:'192
 let stateCard=render([tlsPhone])[0];
 assert.ok(stateCard.querySelector('.tag-tls'),'active archive TLS shows its tag');
 assert.ok(stateCard.children.find(c=>c.textContent==='投屏' && !c.disabled),'active archive enables casting');
+const castingSession = {active:true, serial:tlsPhone.serial, cast:{tls:true}};
+const castingDevice = {...tlsPhone, battery:98, charging:'fast', chargingWatts:67};
+const castingCard = render([castingDevice],[castingSession])[0];
+assert.equal(castingCard.querySelector('.badge-cast'),null,'active cast has no separate status badge');
+assert.equal(castingCard.querySelector('.tag-tls').textContent,'TLS加密');
+assert.ok(castingCard.querySelector('.bat-bolt-fast'),'battery badge remains visible while casting');
+assert.ok(castingCard.children.find(c=>c.textContent==='停止投屏' && !c.disabled));
+assert.equal(render([castingDevice],[{...castingSession,cast:{tls:false}}])[0].querySelector('.tag-tls'),null);
 const offlinePhone=Object.assign({},phone,{serial:'PHONE',state:'offline',connType:'usb',wirelessIP:'',tls:false});
 stateCard=render([offlinePhone])[0];
 assert.equal(stateCard.querySelector('.tag-tls'),null,'offline archive clears TLS tag');

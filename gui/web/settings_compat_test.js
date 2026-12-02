@@ -34,6 +34,7 @@ const saves = [];
 const compatSaves = [];
 const awakeSaves = [];
 const autoBlackoutSaves = [];
+const autoBlackoutModeSaves = [];
 const smoothingSaves = [];
 const smoothingFrameSaves = [];
 const revealed = [];
@@ -55,6 +56,7 @@ const context = {
   SetOtherAppWinSystemDecorations: value => { compatSaves.push(value); return Promise.resolve(); },
   SetKeepDeviceAwake: value => { awakeSaves.push(value); return Promise.resolve(); },
   SetAutoBlackoutMainCast: value => { autoBlackoutSaves.push(value); return Promise.resolve(); },
+  SetAutoBlackoutMode: value => { autoBlackoutModeSaves.push(value); return Promise.resolve(); },
   SetVideoSmoothing: value => { smoothingSaves.push(value); return Promise.resolve(); },
   SetVideoSmoothingFrames: value => { smoothingFrameSaves.push(value); return Promise.resolve(); },
   toast: message => { throw new Error(message); }
@@ -106,17 +108,27 @@ console.log('settings compatibility: legacy snapshots, save bindings and indepen
   await settle();
   assert.equal(launchSwitch.attrs['aria-checked'], 'false', 'reopening settings reads the Windows entry again');
   assert.equal(node('set-auto-blackout').attrs['aria-checked'], 'true');
+  assert.equal(node('set-auto-blackout-details').inert, false);
+  assert.equal(node('set-blackout-backlight').attrs['aria-pressed'], 'true');
+  assert.equal(node('set-blackout-power').attrs['aria-pressed'], 'false');
+  node('set-blackout-power').handlers.click();
+  assert.deepEqual(autoBlackoutModeSaves, ['display_power']);
+  assert.equal(node('set-blackout-power').attrs['aria-pressed'], 'true');
+  await Promise.resolve(); await Promise.resolve();
   node('set-auto-blackout').handlers.click();
   node('set-auto-blackout').handlers.click();
   assert.deepEqual(autoBlackoutSaves, [false]);
   assert.equal(node('set-auto-blackout').attrs['aria-checked'], 'false');
-  context.syncSettings({ settings: { keepDeviceAwake: true, autoBlackoutMainCast: true } });
+  assert.equal(node('set-auto-blackout-details').inert, true);
+  assert.equal(node('set-blackout-power').disabled, true);
+  context.syncSettings({ settings: { keepDeviceAwake: true, autoBlackoutMainCast: true, autoBlackoutMode: 'backlight' } });
   assert.equal(node('set-keep-awake').attrs['aria-checked'], 'true');
   assert.equal(node('set-auto-blackout').attrs['aria-checked'], 'false');
   await Promise.resolve(); await Promise.resolve();
-  context.syncSettings({ settings: { keepDeviceAwake: false, autoBlackoutMainCast: false } });
+  context.syncSettings({ settings: { keepDeviceAwake: false, autoBlackoutMainCast: false, autoBlackoutMode: 'display_power' } });
   assert.equal(node('set-keep-awake').attrs['aria-checked'], 'false');
   assert.equal(node('set-auto-blackout').attrs['aria-checked'], 'false');
+  assert.equal(context.settingsState.autoBlackoutMode, 'display_power');
   node('set-smoothing').handlers.click();
   node('set-smoothing').handlers.click(); // Do not enqueue a second save while pending.
   assert.deepEqual(smoothingSaves, [true]);

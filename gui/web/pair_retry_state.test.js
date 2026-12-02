@@ -20,7 +20,7 @@ const ctx = vm.createContext({
   pairSuccessTimer:null, pairMaskFadeTimer:null, pairQrRefreshTimer:null,
   pairQrLast:null, pairQrAutoRefreshKey:null,
   lastJson:'', lastState:null, lastProfileSaveError:'', lastWeChatScanNotice:'', nextStateRequest:0, appliedStateRequest:0,
-  tickAppWins:noOp, syncSettings:noOp, syncAppWins:noOp, syncSpecModal:noOp, syncAppSetModal:noOp, syncAppLauncherGrid:noOp, appLaunchDialog:{sync:noOp}, cameraPermissionDialog:{sync:noOp},
+  tickAppWins:noOp, syncSettings:noOp, syncAppWins:noOp, syncSpecModal:noOp, syncAppSetModal:noOp, syncAppLauncherGrid:noOp, appLaunchDialog:{sync:noOp}, cameraPermissionDialog:{sync:noOp}, blackoutNoticeDialog:{sync:noOp},
   syncAppEntryMasks:noOp, renderDevices(){deviceRenders++;}, renderSessions:noOp, renderNewDevice:noOp,
   pairSyncFromState:noOp, pairRenderFound:noOp, pairRenderStepsInto:noOp, pairRenderQr:noOp,
   pairCodeInput:()=>null,

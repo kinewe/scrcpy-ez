@@ -33,6 +33,7 @@ struct sc_input_manager {
     // Tracked so that every exit path can request to turn it back on.
     bool main_display;
     bool auto_blackout_pending;
+    bool auto_blackout_display_power;
     bool screen_off;
     // Consume the full Ctrl+P sequence even if Ctrl is released before P.
     bool ctrl_power_pressed;
@@ -87,6 +88,7 @@ struct sc_input_manager_params {
     bool camera;
     bool main_display;
     bool auto_blackout;
+    bool auto_blackout_display_power;
 
     struct sc_mouse_bindings mouse_bindings;
     bool legacy_paste;
@@ -122,6 +124,9 @@ sc_input_manager_turn_screen_on(struct sc_input_manager *im);
 
 void
 sc_input_manager_request_auto_blackout(struct sc_input_manager *im);
+
+bool
+sc_input_manager_use_display_power_blackout(struct sc_input_manager *im);
 
 // Send image clipboard from computer to device
 bool

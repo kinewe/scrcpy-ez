@@ -21,15 +21,28 @@ import (
 //	                 false=完整退出（历史行为）。
 //
 // 开关都有明确默认值，缺失键=默认（不因档案残缺改变现状行为）。
+const (
+	AutoBlackoutModeBacklight    = "backlight"
+	AutoBlackoutModeDisplayPower = "display_power"
+)
+
+func NormalizeAutoBlackoutMode(mode string) string {
+	if mode == AutoBlackoutModeDisplayPower {
+		return AutoBlackoutModeDisplayPower
+	}
+	return AutoBlackoutModeBacklight
+}
+
 type Settings struct {
 	ShowParamOverlay bool `json:"showParamOverlay"`
 	CloseToTray      bool `json:"closeToTray"`
 	// KeepDeviceAwake prevents idle sleep for future main cast sessions only.
-	KeepDeviceAwake          bool `json:"keepDeviceAwake"`
-	AutoBlackoutMainCast     bool `json:"autoBlackoutMainCast"`
-	VideoSmoothing           bool `json:"videoSmoothing"`
-	VideoSmoothingFrames     int  `json:"videoSmoothingFrames"`
-	ForcePerspectiveColorKey bool `json:"forcePerspectiveColorKey,omitempty"`
+	KeepDeviceAwake          bool   `json:"keepDeviceAwake"`
+	AutoBlackoutMainCast     bool   `json:"autoBlackoutMainCast"`
+	AutoBlackoutMode         string `json:"autoBlackoutMode"`
+	VideoSmoothing           bool   `json:"videoSmoothing"`
+	VideoSmoothingFrames     int    `json:"videoSmoothingFrames"`
+	ForcePerspectiveColorKey bool   `json:"forcePerspectiveColorKey,omitempty"`
 	// Xiaomi always disables virtual-display decorations. This compatibility
 	// setting only affects other/unknown manufacturers and future app sessions.
 	OtherAppWinSystemDecorations bool                            `json:"otherAppWinSystemDecorations"`
@@ -42,7 +55,7 @@ type Settings struct {
 
 // DefaultSettings 返回出厂默认：参数控件显示（现状不变）、关闭窗口完整退出（现状不变）。
 func DefaultSettings() Settings {
-	return Settings{ShowParamOverlay: true, CloseToTray: false, KeepDeviceAwake: true, AutoBlackoutMainCast: true, VideoSmoothingFrames: 2, OtherAppWinSystemDecorations: true, NotificationDefault: true, NotificationPreview: true, NotificationCopyMinutes: 1440}
+	return Settings{ShowParamOverlay: true, CloseToTray: false, KeepDeviceAwake: true, AutoBlackoutMainCast: true, AutoBlackoutMode: AutoBlackoutModeBacklight, VideoSmoothingFrames: 2, OtherAppWinSystemDecorations: true, NotificationDefault: true, NotificationPreview: true, NotificationCopyMinutes: 1440}
 }
 
 // settingsFile 是 settings.json 的落盘形状：指针字段区分"键缺失"（用默认值）
@@ -52,6 +65,7 @@ type settingsFile struct {
 	CloseToTray                  *bool                           `json:"closeToTray"`
 	KeepDeviceAwake              *bool                           `json:"keepDeviceAwake"`
 	AutoBlackoutMainCast         *bool                           `json:"autoBlackoutMainCast"`
+	AutoBlackoutMode             *string                         `json:"autoBlackoutMode"`
 	VideoSmoothing               *bool                           `json:"videoSmoothing"`
 	VideoSmoothingFrames         *int                            `json:"videoSmoothingFrames"`
 	ForcePerspectiveColorKey     bool                            `json:"forcePerspectiveColorKey"`
@@ -110,6 +124,9 @@ func (s *SettingsStore) Load() error {
 	}
 	if f.AutoBlackoutMainCast != nil {
 		s.data.AutoBlackoutMainCast = *f.AutoBlackoutMainCast
+	}
+	if f.AutoBlackoutMode != nil {
+		s.data.AutoBlackoutMode = NormalizeAutoBlackoutMode(*f.AutoBlackoutMode)
 	}
 	if f.VideoSmoothing != nil {
 		s.data.VideoSmoothing = *f.VideoSmoothing
@@ -441,6 +458,21 @@ func (s *SettingsStore) SetAutoBlackoutMainCast(enabled bool) error {
 	s.data.AutoBlackoutMainCast = enabled
 	if err := s.persistLocked(); err != nil {
 		s.data.AutoBlackoutMainCast = previous
+		return err
+	}
+	return nil
+}
+
+func (s *SettingsStore) SetAutoBlackoutMode(mode string) error {
+	if mode != AutoBlackoutModeBacklight && mode != AutoBlackoutModeDisplayPower {
+		return errors.New("自动黑屏方式仅支持背光归零或关闭屏幕")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.data.AutoBlackoutMode
+	s.data.AutoBlackoutMode = mode
+	if err := s.persistLocked(); err != nil {
+		s.data.AutoBlackoutMode = previous
 		return err
 	}
 	return nil
